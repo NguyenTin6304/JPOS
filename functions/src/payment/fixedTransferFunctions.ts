@@ -5,10 +5,13 @@ import { createInvoicePaymentSnapshot } from "../order/invoicePaymentSnapshot";
 import { db } from "../config/firebase";
 import { POS_COLLECTIONS } from "../config/collections";
 import { getPosAuthSession } from "../services/posAuthService";
+import { runShadowedTransaction } from "../services/shadowTransaction";
+import { shadowAppliedVouchers, shadowReleasedVouchers } from "../services/shadowBackend";
 import { writePaymentStatus } from "./paymentStatusProjection";
 import {
   applyOrderVouchers,
   releaseOrderVoucherReservations,
+  type AppliedVouchers,
 } from "../services/voucherService";
 import type {
   FixedTransferDetails,
@@ -230,7 +233,7 @@ export async function activateFixedTransferForOrder(
     description,
   });
 
-  return db.runTransaction(async (transaction) => {
+  return runShadowedTransaction("fixed-activate", async (transaction, recordShadow) => {
     const freshSnapshot = await transaction.get(docRef);
     if (!freshSnapshot.exists) {
       throw new HttpsError("not-found", "Không tìm thấy đơn hàng.");
@@ -263,6 +266,16 @@ export async function activateFixedTransferForOrder(
       updatedAt: now,
     });
     writePaymentStatus(transaction, { ...freshOrder, fixedTransferDetails, updatedAt: now });
+    recordShadow(freshOrder, {
+      operatorUid: userId,
+      warehouseCode: warehouse.code,
+      reason,
+      bankBin: settings.bankBin,
+      accountNumber: settings.accountNumber,
+      accountName: settings.accountName,
+      settingsVersion: settings.version,
+      activatedAt: now,
+    });
     return { ...freshOrder, fixedTransferDetails, updatedAt: now };
   });
 }
@@ -272,7 +285,7 @@ export async function confirmFixedTransferForOrder(
   docRef: DocumentReference,
   operatorName: string,
 ): Promise<PosOrder> {
-  return db.runTransaction(async (transaction) => {
+  return runShadowedTransaction("fixed-confirm", async (transaction, recordShadow) => {
     const snapshot = await transaction.get(docRef);
     if (!snapshot.exists) {
       throw new HttpsError("not-found", "Không tìm thấy đơn hàng.");
@@ -285,6 +298,7 @@ export async function confirmFixedTransferForOrder(
         "Đơn hàng chưa có mã QR tài khoản cố định đang chờ xác nhận.",
       );
     }
+    let appliedVouchers: AppliedVouchers | null = null;
     if (order.voucherCodes?.length) {
       const calculation = await applyOrderVouchers(transaction, {
         voucherCodes: order.voucherCodes,
@@ -297,6 +311,7 @@ export async function confirmFixedTransferForOrder(
         mode: "COMMIT",
         reservedVouchers: order.vouchers,
       });
+      appliedVouchers = calculation;
       if (calculation.totalAmount !== order.totalAmount) {
         throw new HttpsError(
           "failed-precondition",
@@ -339,6 +354,12 @@ export async function confirmFixedTransferForOrder(
     });
     writePaymentStatus(transaction, nextOrder);
     createInvoicePaymentSnapshot(transaction, docRef, nextOrder);
+    recordShadow(order, {
+      operatorUid: userId,
+      operatorName,
+      confirmedAt,
+      ...shadowAppliedVouchers(appliedVouchers),
+    });
     return nextOrder;
   });
 }
@@ -347,7 +368,7 @@ export async function cancelFixedTransferForOrder(
   userId: string,
   docRef: DocumentReference,
 ): Promise<PosOrder> {
-  return db.runTransaction(async (transaction) => {
+  return runShadowedTransaction("fixed-cancel", async (transaction, recordShadow) => {
     const snapshot = await transaction.get(docRef);
     if (!snapshot.exists) {
       throw new HttpsError("not-found", "Không tìm thấy đơn hàng.");
@@ -366,13 +387,14 @@ export async function cancelFixedTransferForOrder(
       status: "CANCELLED",
       updatedAt,
     };
-    await releaseOrderVoucherReservations(
+    const releasedVouchers = await releaseOrderVoucherReservations(
       transaction,
       order,
       "Released after fixed-transfer cancellation",
     );
     transaction.update(docRef, { fixedTransferDetails, updatedAt });
     writePaymentStatus(transaction, { ...order, fixedTransferDetails, updatedAt });
+    recordShadow(order, { operatorUid: userId, updatedAt, ...shadowReleasedVouchers(releasedVouchers) });
     return { ...order, fixedTransferDetails, updatedAt };
   });
 }

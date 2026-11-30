@@ -39,9 +39,20 @@ import { resolveLuckyDrawTicketCount } from "../luckyDraw/luckyDrawSettingsPolic
 import {
   applyOrderVouchers,
   voucherFieldsForOrder,
+  type AppliedVouchers,
 } from "../services/voucherService";
 import { getCurrentVietnamDayRange } from "./orderHistoryRange";
 import { canAccessCloseout, canReadOrder, canReadOrderRange, isOwnOrderToday } from "./reportAccessPolicy";
+import {
+  buildShadowOrderCommand,
+  sendShadowOrder,
+  sendShadowPayment,
+  shadowRemoteError,
+  shadowRemoteResponse,
+  type ShadowRemoteAction,
+  type ShadowRemoteCall,
+} from "../services/shadowBackend";
+import { runShadowedTransaction } from "../services/shadowTransaction";
 
 interface OrderItemInput {
   goodsId: string;
@@ -535,7 +546,7 @@ export async function stagePosOrderForPayOS(
     const existing = existingSnapshot.data() as PosOrder;
     if (existing.orderKind === "MEMBER_PACKAGE") {
       await assertWarehouseAccess(userId, input.warehouseId);
-      return db.runTransaction(async (transaction) => {
+      return runShadowedTransaction("package-qr-stage", async (transaction, recordShadow) => {
         const freshSnapshot = await transaction.get(docRef);
         if (!freshSnapshot.exists) throw new HttpsError("not-found", "Không tìm thấy đơn bán gói.");
         const existing = freshSnapshot.data() as PosOrder;
@@ -571,6 +582,14 @@ export async function stagePosOrderForPayOS(
           paymentMethodName: "Chuyển khoản",
           updatedAt,
         });
+        recordShadow(existing, {
+          operatorUid: userId,
+          shopId: input.shopId,
+          ...(input.deviceId ? { deviceId: input.deviceId } : {}),
+          goodsId: input.items[0].goodsId,
+          quantity: input.items[0].quantity,
+          updatedAt,
+        });
         return {
           ...existing,
           ...(input.deviceId ? { deviceId: input.deviceId } : {}),
@@ -584,9 +603,16 @@ export async function stagePosOrderForPayOS(
   }
   const operator = await assertWarehouseAccess(userId, input.warehouseId);
 
-  return db.runTransaction(async (transaction) => {
+  // The vouchers the committed run reserved, and the updatedAt it read, for the
+  // parallel-run shadow write.
+  const shadow: { vouchers: AppliedVouchers | null; previousUpdatedAt: string | null } = {
+    vouchers: null,
+    previousUpdatedAt: null,
+  };
+  const staged = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(docRef);
     const existing = snapshot.exists ? snapshot.data() as PosOrder : null;
+    shadow.previousUpdatedAt = existing?.updatedAt ?? null;
     if (existing) {
       assertMemberAssociation(existing, input);
       if (existing.createdBy !== userId) {
@@ -603,7 +629,7 @@ export async function stagePosOrderForPayOS(
       throw new HttpsError("failed-precondition", "Tổng tiền thanh toán PayOS phải là số nguyên dương.");
     }
     const now = new Date().toISOString();
-    const voucherCalculation = input.voucherCodes.length > 0
+    const appliedVouchers = input.voucherCodes.length > 0
       ? await applyOrderVouchers(transaction, {
           voucherCodes: input.voucherCodes,
           warehouseId: input.warehouseId,
@@ -614,12 +640,14 @@ export async function stagePosOrderForPayOS(
           items,
           mode: "RESERVE",
         })
-      : {
-          subtotalAmount,
-          discountAmount: 0,
-          totalAmount: subtotalAmount,
-          vouchers: [],
-        };
+      : null;
+    shadow.vouchers = appliedVouchers;
+    const voucherCalculation = appliedVouchers ?? {
+      subtotalAmount,
+      discountAmount: 0,
+      totalAmount: subtotalAmount,
+      vouchers: [],
+    };
     if (voucherCalculation.totalAmount <= 0) {
       throw new HttpsError(
         "failed-precondition",
@@ -690,6 +718,15 @@ export async function stagePosOrderForPayOS(
     });
     return stagedOrder;
   });
+
+  // Parallel-run shadow write; never throws (services/shadowBackend.ts).
+  await sendShadowPayment(
+    "qr-stage",
+    staged,
+    buildShadowOrderCommand("prepare", input, staged.items, operator, staged, shadow.vouchers),
+    shadow.previousUpdatedAt,
+  );
+  return staged;
 }
 
 export async function preparePosOrderForUser(
@@ -701,8 +738,11 @@ export async function preparePosOrderForUser(
   const docRef = db.collection(POS_COLLECTIONS.orders).doc(input.localOrderId);
 
   try {
+    // The updatedAt the committed run read, for the parallel-run shadow write.
+    const shadow: { previousUpdatedAt: string | null } = { previousUpdatedAt: null };
     const order = await db.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(docRef);
+      shadow.previousUpdatedAt = snapshot.exists ? (snapshot.data() as PosOrder).updatedAt ?? null : null;
       if (snapshot.exists) {
         const existing = snapshot.data() as PosOrder;
         if (existing.createdBy !== userId) {
@@ -734,6 +774,12 @@ export async function preparePosOrderForUser(
       transaction.create(docRef, draft);
       return draft;
     });
+
+    // Parallel-run shadow write; never throws (services/shadowBackend.ts).
+    await sendShadowOrder(
+      "prepare",
+      buildShadowOrderCommand("prepare", input, order.items, operator, order, null, shadow.previousUpdatedAt),
+    );
 
     return {
       localOrderId: order.localOrderId,
@@ -784,10 +830,22 @@ export async function checkoutPosOrderForUser(
   const docRef = db.collection(POS_COLLECTIONS.orders).doc(input.localOrderId);
 
   try {
+    // What the committed run read and wrote, for the parallel-run shadow write.
+    // Since JPOS 2.0.10 a checkout completes in this one transaction, so one
+    // shadow checkout command stands for it, ordered after the order it read.
+    const shadow: {
+      paid: boolean;
+      items: OrderItem[];
+      vouchers: AppliedVouchers | null;
+      previousUpdatedAt: string | null;
+    } = { paid: false, items: [], vouchers: null, previousUpdatedAt: null };
     await db.runTransaction(async (transaction) => {
+      shadow.paid = false;
+      shadow.vouchers = null;
       const snapshot = await transaction.get(docRef);
       const now = new Date().toISOString();
       const existing = snapshot.exists ? snapshot.data() as PosOrder : null;
+      shadow.previousUpdatedAt = existing?.updatedAt ?? null;
 
       if (existing) {
         if (existing.createdBy !== userId) {
@@ -810,7 +868,7 @@ export async function checkoutPosOrderForUser(
       const items = await loadAuthoritativeItems(transaction, input.items, input.warehouseId);
       const subtotalAmount = calculateTotal(items);
 
-      const voucherCalculation = input.voucherCodes.length > 0
+      const appliedVouchers = input.voucherCodes.length > 0
         ? await applyOrderVouchers(transaction, {
             voucherCodes: input.voucherCodes,
             warehouseId: input.warehouseId,
@@ -822,12 +880,13 @@ export async function checkoutPosOrderForUser(
             mode: "COMMIT",
             reservedVouchers: existing?.vouchers,
           })
-        : {
-            subtotalAmount,
-            discountAmount: 0,
-            totalAmount: subtotalAmount,
-            vouchers: [],
-          };
+        : null;
+      const voucherCalculation = appliedVouchers ?? {
+        subtotalAmount,
+        discountAmount: 0,
+        totalAmount: subtotalAmount,
+        vouchers: [],
+      };
       const voucherFields = voucherFieldsForOrder(voucherCalculation);
       assertQuotedTotal(input.quotedTotalAmount, voucherCalculation.totalAmount);
       const completionFields = {
@@ -836,6 +895,8 @@ export async function checkoutPosOrderForUser(
         syncStatus: paidOrderSyncStatus({ sendSaleToHk: sendsSaleToHk(items) }),
         paidAt: now,
       };
+      shadow.items = items;
+      shadow.vouchers = appliedVouchers;
 
       if (!existing) {
         const paidOrder = {
@@ -849,6 +910,7 @@ export async function checkoutPosOrderForUser(
         };
         transaction.create(docRef, paidOrder);
         createInvoicePaymentSnapshot(transaction, docRef, paidOrder);
+        shadow.paid = true;
         return;
       }
 
@@ -876,10 +938,21 @@ export async function checkoutPosOrderForUser(
       };
       transaction.update(docRef, paidFields);
       createInvoicePaymentSnapshot(transaction, docRef, { ...existing, ...paidFields });
+      shadow.paid = true;
     });
 
     const paidSnapshot = await docRef.get();
     const paidOrder = paidSnapshot.data() as PosOrder;
+    if (shadow.paid) {
+      // The order just became LOCAL_PAID in the transaction. Parallel-run shadow
+      // write; never throws (services/shadowBackend.ts).
+      await sendShadowOrder(
+        "checkout",
+        buildShadowOrderCommand(
+          "checkout", input, shadow.items, operator, paidOrder, shadow.vouchers, shadow.previousUpdatedAt,
+        ),
+      );
+    }
     return {
       localOrderId: paidOrder.localOrderId,
       hkOrderNumber: paidOrder.hkOrderNumber,
@@ -989,7 +1062,7 @@ export async function getPosOrderForUser(
     return { order };
   }
 
-  const orderWithInvoiceToken = await db.runTransaction(async (transaction) => {
+  const orderWithInvoiceToken = await runShadowedTransaction("invoice-token", async (transaction, recordShadow) => {
     const latestSnapshot = await transaction.get(snapshot.ref);
     if (!latestSnapshot.exists) {
       throw new HttpsError("not-found", "Không tìm thấy đơn hàng.");
@@ -1006,6 +1079,7 @@ export async function getPosOrderForUser(
       invoiceRequestToken,
       invoiceRequestCreatedAt,
     });
+    recordShadow(latestOrder, { invoiceRequestToken, invoiceRequestCreatedAt });
 
     return {
       ...latestOrder,
@@ -1310,7 +1384,7 @@ export async function retryPosOrderSyncForUser(
   }
 
   const updatedAt = new Date().toISOString();
-  const queued = await db.runTransaction(async (transaction) => {
+  const queued = await runShadowedTransaction("sync-retry", async (transaction, recordShadow) => {
     const currentSnapshot = await transaction.get(docRef);
     if (!currentSnapshot.exists) return false;
     const current = currentSnapshot.data() as PosOrder;
@@ -1325,6 +1399,7 @@ export async function retryPosOrderSyncForUser(
       "sync.retryCount": 0,
       "sync.lastError": null,
     });
+    recordShadow(current, { updatedAt });
     return true;
   });
   return {
@@ -1346,7 +1421,7 @@ async function synchronizeRemoteOrder(
   orderId: string,
 ): Promise<void> {
   const operationId = crypto.randomUUID();
-  const order = await db.runTransaction(async (transaction) => {
+  const order = await runShadowedTransaction("sync-claim", async (transaction, recordShadow) => {
     const snapshot = await transaction.get(docRef);
     if (!snapshot.exists) return null;
     const current = snapshot.data() as PosOrder;
@@ -1369,14 +1444,33 @@ async function synchronizeRemoteOrder(
       version: claimed.version,
       updatedAt,
     });
+    recordShadow(current, { operationId, updatedAt });
     return claimed;
   });
   if (!order) return;
 
+  // What each 鲸舰 call of this run answered, in order: the shadow commands of
+  // the writes below carry it, and the backend replays the decisions on it.
+  const remoteCalls: ShadowRemoteCall[] = [];
+  const callRemote = async <TResponse extends { success?: unknown; code?: unknown; msg?: unknown; data?: unknown }>(
+    action: ShadowRemoteAction,
+    pending: Promise<TResponse>,
+  ): Promise<TResponse> => {
+    try {
+      const response = await pending;
+      remoteCalls.push(shadowRemoteResponse(action, response));
+      return response;
+    } catch (error: unknown) {
+      remoteCalls.push(shadowRemoteError(action, error));
+      throw error;
+    }
+  };
+
   const updateCurrentOperation = async (
-    values: FirebaseFirestore.UpdateData<FirebaseFirestore.DocumentData>,
+    operation: "sync-remote-order" | "sync-finish",
+    values: FirebaseFirestore.UpdateData<FirebaseFirestore.DocumentData> & { updatedAt: string },
   ): Promise<boolean> =>
-    db.runTransaction(async (transaction) => {
+    runShadowedTransaction(operation, async (transaction, recordShadow) => {
       const snapshot = await transaction.get(docRef);
       if (!snapshot.exists) return false;
       const current = snapshot.data() as PosOrder;
@@ -1385,6 +1479,7 @@ async function synchronizeRemoteOrder(
         ...values,
         version: (current.version ?? 0) + 1,
       });
+      recordShadow(current, { operationId, updatedAt: values.updatedAt, remote: [...remoteCalls] });
       return true;
     });
 
@@ -1397,13 +1492,13 @@ async function synchronizeRemoteOrder(
       );
     }
     if (!hkOrderNumber) {
-      const createResponse = await createRemoteOrder({
+      const createResponse = await callRemote("order_create", createRemoteOrder({
         uid: order.uid || "",
         goodsItems: order.items.map((item) => ({
           goodsId: item.goodsId,
           quantity: String(item.quantity),
         })),
-      });
+      }));
       if (!createResponse.success) {
         throw new Error(
           `order_create thất bại: [${createResponse.code}] ${createResponse.msg}`,
@@ -1419,7 +1514,7 @@ async function synchronizeRemoteOrder(
       }
 
       remoteActualPayment = readRemoteOrderPayAmount(createResponse.data?.actualPayment);
-      const retained = await updateCurrentOperation({
+      const retained = await updateCurrentOperation("sync-remote-order", {
         hkOrderNumber,
         remoteActualPayment,
         remoteOrderId: order.remoteOrderId ?? null,
@@ -1429,17 +1524,17 @@ async function synchronizeRemoteOrder(
     }
 
     let statusResponse = order.hkOrderNumber
-      ? await queryPaymentStatus({ orderNumber: hkOrderNumber })
+      ? await callRemote("order_pay_query", queryPaymentStatus({ orderNumber: hkOrderNumber }))
       : null;
 
     if (!statusResponse || !isRemotePaymentConfirmed(statusResponse)) {
-      const payResponse = await confirmRemotePayment({
+      const payResponse = await callRemote("order_pay", confirmRemotePayment({
         orderNumber: hkOrderNumber,
         payAmount: remoteActualPayment,
-      });
-      statusResponse = await queryPaymentStatus({
+      }));
+      statusResponse = await callRemote("order_pay_query", queryPaymentStatus({
         orderNumber: hkOrderNumber,
-      });
+      }));
 
       if (
         !payResponse.success &&
@@ -1458,7 +1553,7 @@ async function synchronizeRemoteOrder(
     }
 
     const syncedAt = new Date().toISOString();
-    await updateCurrentOperation({
+    await updateCurrentOperation("sync-finish", {
       status: "SYNC_SUCCESS",
       paymentStatus: "PAID",
       syncStatus: "SYNC_SUCCESS",
@@ -1476,7 +1571,7 @@ async function synchronizeRemoteOrder(
     const errorMessage =
       error instanceof Error ? error.message : String(error);
     const updatedAt = new Date().toISOString();
-    await updateCurrentOperation({
+    await updateCurrentOperation("sync-finish", {
       status: "SYNC_FAILED",
       paymentStatus: order.paymentStatus ?? "PAID",
       syncStatus: "SYNC_FAILED",
@@ -1591,19 +1686,21 @@ export const retryFailedOrderSyncs = onSchedule(
 
     let queuedCount = 0;
     for (const document of snapshot.docs) {
-      const queued = await db.runTransaction(async (transaction) => {
+      const queued = await runShadowedTransaction("sync-requeue", async (transaction, recordShadow) => {
         const currentSnapshot = await transaction.get(document.ref);
         if (!currentSnapshot.exists) return false;
         const order = currentSnapshot.data() as PosOrder;
         if (!canQueueRemoteOrderRetry(order)) return false;
+        const updatedAt = new Date().toISOString();
         transaction.update(document.ref, {
           status: "LOCAL_PAID",
           paymentStatus: order.paymentStatus ?? "PAID",
           syncStatus: "PENDING",
           syncOperationId: null,
           version: (order.version ?? 0) + 1,
-          updatedAt: new Date().toISOString(),
+          updatedAt,
         });
+        recordShadow(order, { updatedAt });
         return true;
       });
       if (queued) queuedCount += 1;
