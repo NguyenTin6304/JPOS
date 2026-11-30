@@ -151,18 +151,26 @@ export interface ShadowRemoteCall {
   orderNumber?: unknown;
   /** order_pay_query: data.payStatus. */
   payStatus?: unknown;
-  /** order_create of a member package sale: data.actualPayment. */
+  /**
+   * order_create: data.actualPayment. Both syncs keep it as remoteActualPayment
+   * and pay it at order_pay since JPOS 2.0.10.
+   */
   actualPayment?: unknown;
   /** order_pay_query of a member package sale: data.payStatusDesc. */
   payStatusDesc?: unknown;
+  /**
+   * order_pay_query of a member package sale answered without data (null or
+   * missing): one condition of hkPaymentRecordIsMissing (JPOS 2.0.12).
+   */
+  noData?: true;
   /** The call threw: the message the synchronization records as its error. */
   error?: string;
 }
 
 /**
  * The response fields of one 鲸舰 call the synchronization reads. Undefined
- * fields are left out. `packageSale` adds the two fields only the member
- * package synchronization reads.
+ * fields are left out. `packageSale` adds payStatusDesc and noData, which only
+ * the member package synchronization reads.
  */
 export function shadowRemoteResponse(
   action: ShadowRemoteAction,
@@ -173,7 +181,7 @@ export function shadowRemoteResponse(
     ? response.data as Record<string, unknown>
     : {};
   const fields = action === "order_create"
-    ? ["orderNumber", ...(packageSale ? ["actualPayment"] : [])]
+    ? ["orderNumber", "actualPayment"]
     : action === "order_pay_query"
       ? ["payStatus", ...(packageSale ? ["payStatusDesc"] : [])]
       : [];
@@ -184,6 +192,7 @@ export function shadowRemoteResponse(
       code: response.code,
       msg: response.msg,
       ...Object.fromEntries(fields.map((field) => [field, data[field]])),
+      ...(packageSale && action === "order_pay_query" && response.data == null ? { noData: true } : {}),
     }).filter(([, value]) => value !== undefined),
   ) as unknown as ShadowRemoteCall;
 }

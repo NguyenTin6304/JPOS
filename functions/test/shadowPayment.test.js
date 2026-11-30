@@ -1044,6 +1044,26 @@ scenario("鲸舰 cannot be reached when the payment is checked", async () => {
   assert.equal(order().hkOrderNumber, "O-FAKE-0001");
 }, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
 
+scenario("cash for a product sold only in Vietnam: nothing goes to 鲸舰", async () => {
+  // A JPULSE Vietnam setting (JPOS 2.0.10): sold at its own price and VAT, never sent to 鲸舰.
+  store.set(`pos_vietnam_product_settings/${WAREHOUSE}`, { enabled: true });
+  store.set(`pos_vietnam_product_settings/${WAREHOUSE}/products/quà`, {
+    version: 3,
+    selling_price_vnd: 55000,
+    vat_rate: "8%",
+    effective_date: "2026-11-01",
+    send_sale_to_hk: false,
+    import_from_hk: false,
+    local_product: { goodsName: "Quà lưu niệm giả", category: 10 },
+  });
+  await written(() => cash({ items: [{ goodsId: "quà", quantity: 2, quotedPrice: 55000 }], quotedTotalAmount: 110000 }));
+  assert.equal(order().totalAmount, 110000);
+  assert.equal(order().sendSaleToHk, false);
+  assert.equal(order().syncStatus, "SKIPPED");
+  assert.equal(order().status, "LOCAL_PAID");
+  assert.deepEqual(hk.calls, []);
+}, ["checkout"]);
+
 scenario("a second delivery of the trigger writes nothing", async () => {
   const before = structuredClone(store.get(orderPath()));
   await cash();
@@ -1164,6 +1184,35 @@ scenario("an old package draft gets its lucky-draw count when it is prepared aga
   await prepareMemberPackageOrderForUser(USER, packageInput());
   assert.equal(order().items[0].luckyDrawTicketsPerUnit, 0);
 }, ["package-prepare"]);
+
+scenario("a member package at its Vietnam price, paid in cash", async () => {
+  // JPOS 2.0.11: a Vietnam offer prices the package; the draft gets an invoice request token.
+  store.set(`pos_vietnam_product_settings/${WAREHOUSE}`, { enabled: true, member_packages_enabled: true });
+  store.set(`pos_vietnam_product_settings/${WAREHOUSE}/products/pkg-percent`, {
+    version: 2,
+    selling_price_vnd: 120000,
+    vat_rate: "10%",
+    effective_date: "2026-11-01",
+    send_sale_to_hk: true,
+    import_from_hk: true,
+  });
+  hk.actualPayment = 120000;
+  const result = await sellMemberPackageForCashForUser(USER, { ...packageInput("pkg-percent"), quotedPrice: 120000 });
+  assert.equal(result.status, "SYNC_SUCCESS");
+  assert.equal(order().totalAmount, 120000);
+  assert.equal(order().sendSaleToHk, true);
+  assert.match(order().invoiceRequestToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(order().items[0].vatRateName, "10%");
+  assert.equal(order().items[0].vietnamSettingsVersion, 2);
+  assert.deepEqual(hk.calls[2].body, { OrderNumber: "O-FAKE-0001", PayAmount: 120000 });
+}, ["package-prepare", "package-cash", ...PACKAGE_SYNC]);
+
+scenario("a new package order 鲸舰 reports without a payment record is paid", async () => {
+  // JPOS 2.0.12 (hkPaymentRecordIsMissing): right after order_create 鲸舰 may answer 2001 with no data.
+  hk.script.order_pay_query = [refused(2001, "Thông tin đặt hàng thanh toán không tồn tại")];
+  assert.equal((await sellPackageForCash()).status, "SYNC_SUCCESS");
+  assert.deepEqual(hk.calls.map((call) => call.action), ["order_create", "order_pay_query", "order_pay", "order_pay_query"]);
+}, ["package-prepare", "package-cash", ...PACKAGE_SYNC]);
 
 scenario("鲸舰 refuses the package order", async () => {
   hk.script.order_create = [refused(404, "Order creation failed")];

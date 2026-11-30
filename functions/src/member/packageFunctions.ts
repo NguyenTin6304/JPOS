@@ -254,7 +254,12 @@ export async function prepareMemberPackageOrderForUser(
     transaction.create(docRef, draft);
     recordShadow(
       { localOrderId: input.localOrderId, warehouseId: input.warehouseId },
-      shadowValues(draft.updatedAt),
+      {
+        ...shadowValues(draft.updatedAt),
+        // Since JPOS 2.0.11 a Vietnam offer prices the package and gives the
+        // draft an invoice request token: the price as looked up, the token as made.
+        ...(pricing ? { pricing, invoiceRequestToken: draft.invoiceRequestToken } : {}),
+      },
     );
     return draft;
   });
