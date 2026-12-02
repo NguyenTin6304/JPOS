@@ -1,5 +1,3 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import { MemberServiceError, toMemberServiceError } from "@/lib/services/memberService";
 import type {
@@ -8,6 +6,7 @@ import type {
   MemberCompensationResult,
   MemberManualCompensationCategory,
 } from "@/lib/types/member";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export function validateMemberCompensationDraft(
   draft: MemberCompensationDraft,
@@ -45,10 +44,10 @@ export function validateMemberCompensationDraft(
 export async function compensateMemberBalance(
   input: MemberCompensationInput,
 ): Promise<MemberCompensationResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "compensateMemberBalance"; payload: MemberCompensationInput },
     MemberCompensationResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   try {
     const result = await callable(await withDeviceAuth({
       action: "compensateMemberBalance" as const,

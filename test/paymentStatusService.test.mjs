@@ -20,6 +20,7 @@ test("cached/offline PAID is ignored until Firestore confirms the server snapsho
     if (name.endsWith("firebase/client")) return {};
     if (name.endsWith("firebase/collections")) return { POS_CLIENT_COLLECTIONS: { paymentStatus: "pos_payment_status" } };
     if (name.endsWith("deviceEnrollmentService")) return {};
+    if (name.endsWith("firebase/posCallable")) return {};
     throw new Error(`Unexpected import: ${name}`);
   }, exports);
   const statuses = [];

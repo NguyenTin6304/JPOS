@@ -1,10 +1,9 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import { MemberServiceError, toMemberServiceError } from "@/lib/services/memberService";
 import type { MemberPointPackage } from "@/lib/types/member";
 import type { OrderStatus } from "@/lib/types/order";
 import type { OrderMemberSnapshot } from "@/lib/types/order";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export interface MemberPackageScope {
   shopId: number;
@@ -46,10 +45,10 @@ async function callMemberPackageAction<TPayload, TResult>(
     | "finalizeMemberPackageSale",
   payload: TPayload,
 ): Promise<TResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: typeof action; payload: TPayload },
     TResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   try {
     const result = await callable(await withDeviceAuth({ action, payload }));
     return result.data;

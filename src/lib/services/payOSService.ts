@@ -1,11 +1,10 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import type {
   OrderItem,
   OrderMemberSnapshot,
 } from "@/lib/types/order";
 import type { PayOSPaymentResult } from "@/lib/types/payment";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export interface CreatePayOSPaymentInput {
   localOrderId: string;
@@ -32,15 +31,15 @@ interface PayOSCallableRequest {
   payload: CreatePayOSPaymentInput | { localOrderId: string };
 }
 
-const callPayOSPayment = httpsCallable<
+const callPayOSPayment = posCallable<
   PayOSCallableRequest,
   PayOSPaymentResult
->(functions, "payosPayment");
+>("payosPayment");
 
-const callPayOSCancellation = httpsCallable<
+const callPayOSCancellation = posCallable<
   PayOSCallableRequest,
   PayOSPaymentResult
->(functions, "payosPayment", { timeout: 25_000 });
+>("payosPayment", { timeout: 25_000 });
 
 async function callOrderAction(
   action: Exclude<PayOSPaymentAction, "create">,

@@ -1,9 +1,9 @@
 import { doc, onSnapshot } from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
-import { db, functions } from "@/lib/firebase/client";
+import { db } from "@/lib/firebase/client";
 import { POS_CLIENT_COLLECTIONS } from "@/lib/firebase/collections";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import type { OrderStatus, PayOSPaymentStatus, PaymentVerificationStatus } from "@/lib/types/order";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export interface PaymentStatusSnapshot {
   confirmationSource?: "WEBHOOK" | "API_CHECK" | "MANUAL" | null;
@@ -24,7 +24,7 @@ export interface PaymentWatch {
 
 export async function createPaymentWatch(localOrderId: string): Promise<PaymentWatch> {
   const request = await withDeviceAuth({ action: "watch", payload: { localOrderId } });
-  const result = await httpsCallable<typeof request, PaymentWatch>(functions, "payosPayment")(request);
+  const result = await posCallable<typeof request, PaymentWatch>("payosPayment")(request);
   return result.data;
 }
 

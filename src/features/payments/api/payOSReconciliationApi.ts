@@ -1,6 +1,5 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export interface PendingPayOSOrder {
   localOrderId: string;
@@ -16,7 +15,7 @@ export interface PendingPayOSOrder {
 
 async function request<T>(action: string, payload: Record<string, unknown>): Promise<T> {
   const data = await withDeviceAuth({ action, payload });
-  const response = await httpsCallable<typeof data, T>(functions, "payosPayment")(data);
+  const response = await posCallable<typeof data, T>("payosPayment")(data);
   return response.data;
 }
 

@@ -1,7 +1,6 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import { toMemberServiceError } from "@/lib/services/memberService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export const renewalCategories = [
   { value: 101, label: "Tiền" }, { value: 102, label: "Tiền tặng" },
@@ -25,7 +24,7 @@ export interface MemberRenewalInput extends MemberRenewalScope {
 }
 async function callRenewal<T>(action: "getMemberRenewalBatches" | "renewMemberStoredValue", payload: MemberRenewalSearch | MemberRenewalInput): Promise<T> {
   try {
-    const callable = httpsCallable<unknown, T>(functions, "getPosAuthSession");
+    const callable = posCallable<unknown, T>("getPosAuthSession");
     return (await callable(await withDeviceAuth({ action, payload }))).data;
   } catch (error) { throw toMemberServiceError(error); }
 }

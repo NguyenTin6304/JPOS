@@ -1,10 +1,9 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import {
   readMemberCard,
   type CardReadResult,
 } from "@/lib/services/cardReaderService";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 interface MemberCardIssueScope {
   shopId: number;
@@ -97,10 +96,10 @@ async function callMemberCardAction<
     | "confirmMemberCardIssue",
   payload: TInput,
 ): Promise<TResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: typeof action; payload: TInput },
     TResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   try {
     const result = await callable(await withDeviceAuth({ action, payload }));
     return result.data;

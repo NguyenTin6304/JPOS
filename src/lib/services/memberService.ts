@@ -1,5 +1,3 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import type {
   MemberCardLookupKind,
@@ -7,6 +5,7 @@ import type {
   MemberProfile,
   MemberRegistrationDraft,
 } from "@/lib/types/member";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export interface MemberLookupInput {
   shopId: number;
@@ -174,11 +173,10 @@ export function toMemberServiceError(error: unknown): MemberServiceError {
 export async function lookupMember(
   input: MemberLookupInput,
 ): Promise<MemberLookupResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "lookupMember"; payload: MemberLookupInput },
     MemberLookupResult
   >(
-    functions,
     "getPosAuthSession",
   );
 
@@ -210,10 +208,10 @@ export async function registerMember(
   const key = `jpos-registration:${input.shopId}:${input.warehouseId}:${draft.phone}`;
   let operationId = crypto.randomUUID();
   try { operationId = localStorage.getItem(key) || operationId; localStorage.setItem(key, operationId); } catch { /* Backend phone lock also protects retries without browser storage. */ }
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "registerMember"; payload: RegistrationPayload },
     MemberRegistrationResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
 
   try {
     const result = await callable(await withDeviceAuth({

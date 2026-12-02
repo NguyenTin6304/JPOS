@@ -1,9 +1,8 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import { MemberServiceError, toMemberServiceError, validateMemberRegistrationDraft } from "@/lib/services/memberService";
 import type { MemberEditableProfile, MemberProfileChange } from "@/lib/types/memberProfileEdit";
 import type { LocalMemberRecord, MemberProfile } from "@/lib/types/member";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export interface MemberProfileScope { uid: string; shopId: number; warehouseId: string }
 export interface MemberProfileEditInput extends MemberProfileScope, MemberEditableProfile { operationId: string; baseRevision: number; resolveOperationId?: string }
@@ -14,7 +13,7 @@ export interface MemberProfileHistoryResult {
 }
 async function request<T>(action: string, payload: object): Promise<T> {
   try {
-    const callable = httpsCallable<object, T>(functions, "getPosAuthSession");
+    const callable = posCallable<object, T>("getPosAuthSession");
     const response = await callable(await withDeviceAuth({ action, payload }));
     return response.data;
   } catch (error: unknown) { throw toMemberServiceError(error); }

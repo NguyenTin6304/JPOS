@@ -1,5 +1,3 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import { toMemberServiceError } from "@/lib/services/memberService";
 import type {
@@ -8,6 +6,7 @@ import type {
   MemberStoredValueCategoryFilter,
   MemberStoredValueHistory,
 } from "@/lib/types/member";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 interface MemberActivityScope {
   shopId: number;
@@ -40,10 +39,10 @@ async function callMemberActivity<TPayload, TResult>(
     | "getMemberPassTickets",
   payload: TPayload,
 ): Promise<TResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: typeof action; payload: TPayload },
     TResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   try {
     const result = await callable(await withDeviceAuth({ action, payload }));
     return result.data;

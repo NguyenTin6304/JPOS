@@ -1,11 +1,10 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import type {
   FixedTransferSettings,
   FixedTransferSettingsInput,
 } from "@/lib/types/paymentSettings";
 import { loadDeviceCredential, withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import { cachePaymentSettings, loadCachedPaymentSettings } from "@/lib/services/paymentSettingsCacheService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export async function getFixedTransferSettings(
   warehouseId: string,
@@ -14,13 +13,13 @@ export async function getFixedTransferSettings(
   if (!credential) {
     throw new Error("Máy POS chưa được kích hoạt trên JPULSE.");
   }
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "get-fallback-settings";
       payload: { warehouseId: string };
     },
     { settings: FixedTransferSettings | null }
-  >(functions, "payosPayment");
+  >("payosPayment");
   try {
     const result = await callable(await withDeviceAuth({
       action: "get-fallback-settings" as const,
@@ -38,13 +37,13 @@ export async function getFixedTransferSettings(
 export async function saveFixedTransferSettings(
   input: FixedTransferSettingsInput,
 ): Promise<FixedTransferSettings> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "save-fallback-settings";
       payload: FixedTransferSettingsInput;
     },
     { settings: FixedTransferSettings }
-  >(functions, "payosPayment");
+  >("payosPayment");
   const result = await callable(await withDeviceAuth({
     action: "save-fallback-settings" as const,
     payload: input,

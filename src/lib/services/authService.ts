@@ -1,10 +1,9 @@
 import type { User } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import type { AuthSessionData } from "@/lib/types/user";
 import type { PosDeviceCredential } from "@/lib/types/deviceEnrollment";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 interface ResolveLoginIdentifierRequest {
   identifier: string;
@@ -35,10 +34,10 @@ function isFunctionsError(error: unknown, codes: string[]): boolean {
 
 /** Resolve email, username, or employee phone through the POS-owned function. */
 export async function resolveLoginEmail(identifier: string): Promise<string> {
-  const resolveIdentifier = httpsCallable<
+  const resolveIdentifier = posCallable<
     ResolveLoginIdentifierRequest,
     ResolveLoginIdentifierResponse
-  >(functions, "resolvePosLoginIdentifier");
+  >("resolvePosLoginIdentifier");
 
   try {
     const result = await resolveIdentifier(
@@ -75,11 +74,10 @@ export async function resolveLoginEmail(identifier: string): Promise<string> {
 export async function createPosAuthSession(
   firebaseUser: User,
 ): Promise<AuthSessionData> {
-  const getSession = httpsCallable<
+  const getSession = posCallable<
     { device_auth: PosDeviceCredential },
     AuthSessionData
   >(
-    functions,
     "getPosAuthSession",
   );
 

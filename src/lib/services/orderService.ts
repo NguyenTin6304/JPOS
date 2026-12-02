@@ -4,8 +4,6 @@
 // Màn hình khách đồng bộ local-first giữa hai cửa sổ và không truy vấn tại đây.
 // =============================================================================
 
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import type {
   PosOrder,
@@ -16,6 +14,7 @@ import type {
   PaymentMethod,
 } from "@/lib/types/order";
 import type { PosVoucherCodeFormat, PosVoucherResolution } from "@/lib/types/voucher";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 /**
  * Generate a unique local order ID using timestamp and a random suffix.
@@ -44,10 +43,10 @@ export async function resolveVoucher(
   code: string,
   warehouseId: string,
 ): Promise<PosVoucherResolution> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "resolveVoucher"; payload: { code: string; warehouseId: string } },
     PosVoucherResolution
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "resolveVoucher" as const,
     payload: { code, warehouseId },
@@ -56,10 +55,10 @@ export async function resolveVoucher(
 }
 
 export async function listVoucherCodeFormats(warehouseId: string): Promise<PosVoucherCodeFormat[]> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "listVoucherCodeFormats"; payload: { warehouseId: string } },
     PosVoucherCodeFormat[]
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "listVoucherCodeFormats" as const,
     payload: { warehouseId },
@@ -93,11 +92,10 @@ export interface OrderSyncStatusResult {
 export async function prepareOrder(
   input: OrderRequest,
 ): Promise<PreparedOrderResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "prepareOrder"; payload: OrderRequest },
     PreparedOrderResult
   >(
-    functions,
     "getPosAuthSession",
   );
   const result = await callable(
@@ -110,13 +108,13 @@ export async function prepareOrder(
 export async function checkoutOrder(
   input: OrderRequest & { paymentMethodId: PaymentMethod },
 ): Promise<CheckoutOrderResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "checkoutOrder";
       payload: OrderRequest & { paymentMethodId: PaymentMethod };
     },
     CheckoutOrderResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(
     await withDeviceAuth({ action: "checkoutOrder" as const, payload: input }),
   );
@@ -127,13 +125,13 @@ export async function checkoutOrder(
 export async function fetchOrderSyncStatus(
   localOrderId: string,
 ): Promise<OrderSyncStatusResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "getOrderStatus";
       payload: { localOrderId: string };
     },
     OrderSyncStatusResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "getOrderStatus" as const,
     payload: { localOrderId },
@@ -145,13 +143,13 @@ export async function fetchOrderSyncStatus(
 export async function fetchOrderForReceipt(
   localOrderId: string,
 ): Promise<PosOrder> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "getOrder";
       payload: { localOrderId: string };
     },
     { order: PosOrder }
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "getOrder" as const,
     payload: { localOrderId },
@@ -192,13 +190,13 @@ export interface CloseoutOrderQuery {
 export async function fetchOrderHistory(
   query: OrderHistoryQuery,
 ): Promise<OrderHistoryResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "getOrders";
       payload: OrderHistoryQuery;
     },
     OrderHistoryResult
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "getOrders" as const,
     payload: query,
@@ -209,10 +207,10 @@ export async function fetchOrderHistory(
 export async function fetchCloseoutOrders(
   query: CloseoutOrderQuery,
 ): Promise<OrderHistoryResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "reconcile-closeout"; payload: CloseoutOrderQuery },
     OrderHistoryResult
-  >(functions, "payosPayment");
+  >("payosPayment");
   const result = await callable(await withDeviceAuth({
     action: "reconcile-closeout" as const,
     payload: query,
@@ -236,13 +234,13 @@ export async function fetchCloseoutOrders(
 export async function retryOrderSync(
   localOrderId: string,
 ): Promise<{ localOrderId: string; status: OrderStatus; queued: boolean }> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     {
       action: "retryOrderSync";
       payload: { localOrderId: string };
     },
     { localOrderId: string; status: OrderStatus; queued: boolean }
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "retryOrderSync" as const,
     payload: { localOrderId },

@@ -2,9 +2,8 @@
 // Product Service — Callable Cloud Functions for catalog sync
 // =============================================================================
 
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 /** Result returned by the syncProducts callable function. */
 export interface SyncProductsResult {
@@ -54,11 +53,10 @@ interface GetProductsResult {
 
 /** Load the product catalog through the backend without exposing Firestore. */
 export async function getProducts(): Promise<GetProductsResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "getProducts" },
     GetProductsResult
   >(
-    functions,
     "getPosAuthSession"
   );
 
@@ -72,11 +70,10 @@ export async function getProducts(): Promise<GetProductsResult> {
  * Trigger the HK_API sync through the backend Cloud Function.
  */
 export async function syncProducts(): Promise<SyncProductsResult> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "syncProducts" },
     SyncProductsResult
   >(
-    functions,
     "getPosAuthSession"
   );
 

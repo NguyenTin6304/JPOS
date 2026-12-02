@@ -1,18 +1,17 @@
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import type {
   LuckyDrawSettings,
   LuckyDrawSettingsInput,
 } from "@/features/lucky-draw/types/luckyDraw";
+import { posCallable } from "@/lib/firebase/posCallable";
 
 export async function getLuckyDrawSettings(
   warehouseId: string,
 ): Promise<LuckyDrawSettings | null> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "getLuckyDrawSettings"; payload: { warehouseId: string } },
     { settings: LuckyDrawSettings | null }
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "getLuckyDrawSettings" as const,
     payload: { warehouseId },
@@ -23,10 +22,10 @@ export async function getLuckyDrawSettings(
 export async function saveLuckyDrawSettings(
   input: LuckyDrawSettingsInput,
 ): Promise<LuckyDrawSettings> {
-  const callable = httpsCallable<
+  const callable = posCallable<
     { action: "saveLuckyDrawSettings"; payload: LuckyDrawSettingsInput },
     { settings: LuckyDrawSettings }
-  >(functions, "getPosAuthSession");
+  >("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "saveLuckyDrawSettings" as const,
     payload: input,
