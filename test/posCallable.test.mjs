@@ -184,3 +184,16 @@ test("a trailing slash in the backend URL is ignored", async () => {
   await pos.posCallable("getPosAuthSession")({});
   assert.equal(pos.calls[0].url, `${BACKEND}/pos/callable/getPosAuthSession`);
 });
+
+test("isPosRouted answers from the same routing; builds without the backend never ask", async () => {
+  const pos = load({ backendUrl: `${BACKEND}/`, routing: { keys: ["posEvents:payment-status"], refreshSeconds: 300 } });
+  assert.equal(pos.posBackendUrl(), BACKEND);
+  assert.equal(await pos.isPosRouted("posEvents:payment-status"), true);
+  assert.equal(await pos.isPosRouted("posEvents:other"), false);
+  assert.equal(pos.routingRequests.length, 1);
+
+  const plain = load({ backendUrl: null });
+  assert.equal(plain.posBackendUrl(), "");
+  assert.equal(await plain.isPosRouted("posEvents:payment-status"), false);
+  assert.equal(plain.routingRequests.length, 0);
+});

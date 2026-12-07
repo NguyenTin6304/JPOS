@@ -20,6 +20,9 @@
 // - A call that went to the backend is never retried on Cloud Functions: a write
 //   whose response was lost may already have run. The route only changes on the
 //   next routing refresh.
+// - isPosRouted(key) gives other routes the same answer, e.g. the payment status
+//   stream "posEvents:payment-status" (paymentStatusService.ts, JJL step C
+//   phase 3).
 // =============================================================================
 
 import {
@@ -103,6 +106,21 @@ async function routedKeys(): Promise<ReadonlySet<string>> {
     const refreshed = refreshRouting();
     if (routing) return routing.keys;
     return waitAtMost(refreshed, FIRST_ROUTING_WAIT_MS);
+}
+
+/** The JJL backend URL of this build, or "" when the build has none. */
+export function posBackendUrl(): string {
+    return BACKEND_URL;
+}
+
+/**
+ * Whether the backend told this device to use it for `key` (same routing as
+ * posCallable). Always false, without any request, in builds without the
+ * backend URL. Used for non-callable routes such as "posEvents:payment-status".
+ */
+export async function isPosRouted(key: string): Promise<boolean> {
+    if (!BACKEND_URL) return false;
+    return (await routedKeys()).has(key);
 }
 
 export function posCallable<RequestData = unknown, ResponseData = unknown>(

@@ -29,7 +29,7 @@ export function usePaymentStatusWatch(enabled: boolean): void {
         stopWatch?.();
         stopWatch = watchPaymentStatus(watch.watchId, (snapshot) => {
           if (active && generation === connectionGeneration && snapshot.localOrderId === localOrderId) store.getState().receivePaymentStatus(snapshot);
-        }, setHealth);
+        }, setHealth, localOrderId);
         expiryTimer = setTimeout(() => {
           setHealth(false);
           void connect();
