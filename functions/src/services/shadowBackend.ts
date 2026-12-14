@@ -91,7 +91,9 @@ export type ShadowPaymentOperation =
  */
 export type ShadowSyncOperation =
   | "sync-claim"
+  | "sync-create-attempt"
   | "sync-remote-order"
+  | "sync-pay-attempt"
   | "sync-finish"
   | "sync-retry"
   | "sync-requeue"
@@ -99,7 +101,9 @@ export type ShadowSyncOperation =
 
 const SHADOW_SYNC_OPERATIONS: ReadonlySet<string> = new Set<ShadowSyncOperation>([
   "sync-claim",
+  "sync-create-attempt",
   "sync-remote-order",
+  "sync-pay-attempt",
   "sync-finish",
   "sync-retry",
   "sync-requeue",
@@ -159,8 +163,9 @@ export interface ShadowRemoteCall {
   /** order_pay_query of a member package sale: data.payStatusDesc. */
   payStatusDesc?: unknown;
   /**
-   * order_pay_query of a member package sale answered without data (null or
-   * missing): one condition of hkPaymentRecordIsMissing (JPOS 2.0.12).
+   * order_pay_query answered without data (null or missing): one condition of
+   * hkPaymentRecordIsMissing, which member package sales read since JPOS
+   * 2.0.12 and other orders since 2.0.15.
    */
   noData?: true;
   /** The call threw: the message the synchronization records as its error. */
@@ -169,8 +174,8 @@ export interface ShadowRemoteCall {
 
 /**
  * The response fields of one 鲸舰 call the synchronization reads. Undefined
- * fields are left out. `packageSale` adds payStatusDesc and noData, which only
- * the member package synchronization reads.
+ * fields are left out. `packageSale` adds payStatusDesc, which only the member
+ * package synchronization reads.
  */
 export function shadowRemoteResponse(
   action: ShadowRemoteAction,
@@ -192,7 +197,7 @@ export function shadowRemoteResponse(
       code: response.code,
       msg: response.msg,
       ...Object.fromEntries(fields.map((field) => [field, data[field]])),
-      ...(packageSale && action === "order_pay_query" && response.data == null ? { noData: true } : {}),
+      ...(action === "order_pay_query" && response.data == null ? { noData: true } : {}),
     }).filter(([, value]) => value !== undefined),
   ) as unknown as ShadowRemoteCall;
 }

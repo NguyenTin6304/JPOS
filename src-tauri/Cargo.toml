@@ -1,6 +1,6 @@
 [package]
 name = "pos-system"
-version = "2.0.12"
+version = "2.0.15"
 description = "Local-First POS System"
 authors = ["POS Team"]
 edition = "2021"

@@ -9,6 +9,9 @@ interface SyncGuardOrder {
   sendSaleToHk?: boolean;
 }
 
+export const REMOTE_ORDER_SYNC_TIMEOUT_MS = 5 * 60_000;
+export const REMOTE_ORDER_SYNC_RETRY_LIMIT = 5;
+
 export function paidOrderSyncStatus(order: Pick<SyncGuardOrder, "sendSaleToHk">) {
   return order.sendSaleToHk === false ? "SKIPPED" as const : "PENDING" as const;
 }
@@ -33,6 +36,11 @@ const isCancellationLocked = (order: SyncGuardOrder): boolean =>
   ) ||
   order.syncStatus === "CANCELLED";
 
+const canSynchronize = (order: SyncGuardOrder): boolean =>
+  (order.orderKind ?? "STANDARD") !== "MEMBER_PACKAGE" &&
+  order.sendSaleToHk !== false && order.syncStatus !== "SKIPPED" &&
+  !isCancellationLocked(order);
+
 /**
  * Remote synchronization starts only after a locally verified payment.
  * Creating or refreshing a PayOS QR keeps the order in DRAFT and returns false.
@@ -49,20 +57,21 @@ export function shouldSynchronizeRemoteOrder(
 
 /** Re-read guard used immediately before a worker claims the order. */
 export function canClaimRemoteOrderSync(order: SyncGuardOrder): boolean {
-  return (
-    order.status === "LOCAL_PAID" &&
-    (order.orderKind ?? "STANDARD") !== "MEMBER_PACKAGE" &&
-    order.sendSaleToHk !== false && order.syncStatus !== "SKIPPED" &&
-    !isCancellationLocked(order)
-  );
+  return order.status === "LOCAL_PAID" && canSynchronize(order);
 }
 
 /** Retry guards must match the same cancellation lock as the trigger worker. */
 export function canQueueRemoteOrderRetry(order: SyncGuardOrder): boolean {
-  return (
-    order.status === "SYNC_FAILED" &&
-    (order.orderKind ?? "STANDARD") !== "MEMBER_PACKAGE" &&
-    order.sendSaleToHk !== false && order.syncStatus !== "SKIPPED" &&
-    !isCancellationLocked(order)
-  );
+  return order.status === "SYNC_FAILED" && canSynchronize(order);
+}
+
+export function canContinueRemoteOrderSync(order: SyncGuardOrder): boolean {
+  return order.status === "SYNCING" && canSynchronize(order);
+}
+
+export function canRecoverStaleRemoteOrderSync(
+  order: SyncGuardOrder & { updatedAt: string },
+  cutoff: string,
+): boolean {
+  return canContinueRemoteOrderSync(order) && order.updatedAt <= cutoff;
 }

@@ -8,7 +8,8 @@ import {
 import type { CustomerDisplayState } from "@/lib/types/customerDisplay";
 import { createIdleCustomerDisplayState } from "@/lib/utils/customerDisplayState";
 
-const INITIAL_RESPONSE_TIMEOUT_MS = 3_000;
+const STATE_REQUEST_INTERVAL_MS = 3_000;
+const CONNECTION_TIMEOUT_MS = 9_000;
 
 export function useCustomerDisplayState(): CustomerDisplayState {
   const [state, setState] = useState<CustomerDisplayState>(() =>
@@ -17,40 +18,47 @@ export function useCustomerDisplayState(): CustomerDisplayState {
 
   useEffect(() => {
     let isDisposed = false;
-    let hasReceivedState = false;
+    let requesting = false;
     let stopListening: (() => void) | null = null;
-    const responseTimeout = window.setTimeout(() => {
-      if (!hasReceivedState && !isDisposed) {
-        setState(createIdleCustomerDisplayState("DISCONNECTED"));
-      }
-    }, INITIAL_RESPONSE_TIMEOUT_MS);
+    let responseDeadline = Date.now() + STATE_REQUEST_INTERVAL_MS;
 
-    const initializeSubscription = async () => {
+    const requestState = async () => {
+      if (requesting || isDisposed) return;
+      requesting = true;
       try {
-        stopListening = await listenCustomerDisplayState((nextState) => {
-          hasReceivedState = true;
-          window.clearTimeout(responseTimeout);
-          if (!isDisposed) {
+        if (!stopListening) {
+          const stop = await listenCustomerDisplayState((nextState) => {
+            if (isDisposed) return;
+            responseDeadline = Date.now() + CONNECTION_TIMEOUT_MS;
             setState({ ...nextState, connectionStatus: "CONNECTED" });
+          });
+          if (isDisposed) {
+            stop();
+            return;
           }
-        });
-        if (isDisposed) {
-          stopListening();
-          return;
+          stopListening = stop;
         }
         await announceCustomerDisplayReady();
       } catch (error: unknown) {
         console.error("[Màn hình khách] Không thể kết nối cửa sổ thu ngân:", error);
-        if (!isDisposed) {
-          setState(createIdleCustomerDisplayState("DISCONNECTED"));
-        }
+      } finally {
+        requesting = false;
       }
     };
 
-    void initializeSubscription();
+    // A ready event can be missed while the cashier window is opening or navigating.
+    const interval = window.setInterval(() => {
+      if (Date.now() >= responseDeadline) {
+        setState((current) => current.connectionStatus === "DISCONNECTED"
+          ? current
+          : createIdleCustomerDisplayState("DISCONNECTED"));
+      }
+      void requestState();
+    }, STATE_REQUEST_INTERVAL_MS);
+    void requestState();
     return () => {
       isDisposed = true;
-      window.clearTimeout(responseTimeout);
+      window.clearInterval(interval);
       stopListening?.();
     };
   }, []);

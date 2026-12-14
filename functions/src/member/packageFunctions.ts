@@ -5,6 +5,7 @@ import { POS_COLLECTIONS } from "../config/collections";
 import {
   confirmRemotePayment,
   createRemoteOrder,
+  hkPaymentRecordIsMissing,
   queryPaymentStatus,
   readRemoteOrderPayAmount,
   type HKApiResponse,
@@ -285,13 +286,6 @@ function isPaid(response: HKApiResponse): boolean {
 }
 
 const WAIT_FOR_HK_PAYMENT_STATUS = "HK chưa xác nhận đơn có thể thanh toán. Hãy kiểm tra hoặc thử lại đơn hiện tại.";
-
-function hkPaymentRecordIsMissing(response: HKApiResponse): boolean {
-  // HK uses 2001 for several unrelated errors. Match the specific business response.
-  const message = response.msg?.normalize("NFC").trim().toLocaleLowerCase("vi");
-  return !response.success && response.code === 2001 && response.data == null &&
-    message === "thông tin đặt hàng thanh toán không tồn tại";
-}
 
 async function callRemote<T>(
   action: string,

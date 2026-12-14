@@ -11,6 +11,9 @@
 //   npm run build && TZ=UTC FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 GCLOUD_PROJECT=demo-jjl-pos-order \
 //     POS_ORDER_SCENARIOS_OUT=<file> node --test test/posOrderScenarios.emulator.js
 //
+// Không có tình huống liên kết mã HK thật (retryOrderSync kèm hkOrderNumber khi đơn cần đối chiếu): JPOS hỏi 鲸舰 ở bước
+// này, backend JJL không gọi 鲸舰, nên app luôn gửi trường hợp đó về Cloud Functions (orderService.ts).
+//
 // Dữ liệu đều là dữ liệu giả (email đuôi example.invalid).
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -367,6 +370,7 @@ function order(overrides = {}) {
   return {
     localOrderId: ORDER,
     hkOrderNumber: null,
+    hkCreateAttempted: false,
     invoiceRequestToken: TOKEN,
     invoiceRequestCreatedAt: ORDER_CREATED_AT,
     shopId: SHOP,
@@ -687,6 +691,10 @@ function callCases() {
     base: "vietnam",
   });
   add("checkout_existing_draft", "checkoutOrder", cash({ localOrderId: ORDER }), { set: existing(order()) });
+  // Đơn nháp do bản trước 2.0.15 lập: không có hkCreateAttempted, và thanh toán không thêm vào.
+  add("checkout_existing_old_draft", "checkoutOrder", cash({ localOrderId: ORDER }), {
+    set: existing(without(order(), "hkCreateAttempted")),
+  });
   add("checkout_existing_draft_new_items", "checkoutOrder", cash({
     localOrderId: ORDER, items: [line("p-ticket", 1, 108000)], quotedTotalAmount: 108000, uid: "member-1",
     member: member(),
@@ -1040,14 +1048,68 @@ function callCases() {
   add("orders_lead_at_day_start", "getOrders", {}, { uid: "user-2", now: RealDate.UTC(2026, 11, 2, 17, 0, 0, 0), set: history });
   add("orders_other_store_user", "getOrders", {}, { uid: "user-4", set: history });
 
-  // retryOrderSync
+  // retryOrderSync. Từ 2.0.15: đơn chưa có mã HK mà không chắc chưa gửi order_create (hkCreateAttempted khác false) thì
+  // chờ thu ngân đối chiếu với HK, không xếp lại.
   const failed = (overrides = {}) => existing(paid({
-    status: "SYNC_FAILED", syncStatus: "FAILED", version: 3,
+    status: "SYNC_FAILED", syncStatus: "FAILED", version: 3, hkCreateAttempted: false,
     sync: { retryCount: 5, lastError: "HK timeout", syncedAt: null }, ...overrides,
   }));
+  const failedWithout = (keys, overrides = {}) => existing(without(failed(overrides)[ordersAt(ORDER)], ...keys));
+  const needsCheck = {
+    retryCount: 5, lastError: "Cần đối chiếu với HK và nhập mã đơn HK đã xác minh trước khi đồng bộ lại.", syncedAt: null,
+    requiresHkReconciliation: true,
+  };
+  const bothStores = {
+    "user_warehouse_roles/assign-5": assignment({ user_id: "user-2", role_id: "lead", warehouse_id: OTHER_WAREHOUSE }),
+  };
   add("retry_queued", "retryOrderSync", { localOrderId: ORDER }, { uid: "user-2", set: failed() });
+  add("retry_queued_with_hk_number", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failed({ hkOrderNumber: "HK-0001", hkCreateAttempted: true, remoteActualPayment: 15000 }),
+  });
+  add("retry_queued_old_order_with_hk_number", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failedWithout(["hkCreateAttempted"], { hkOrderNumber: "HK-0001" }),
+  });
+  add("retry_queued_without_sync", "retryOrderSync", { localOrderId: ORDER }, { uid: "user-2", set: failedWithout(["sync"]) });
   add("retry_no_version_no_payment_status", "retryOrderSync", { localOrderId: ORDER }, {
-    uid: "user-2", set: existing(without(failed()[ordersAt(ORDER)], "version", "paymentStatus")),
+    uid: "user-2", set: failedWithout(["version", "paymentStatus"]),
+  });
+  add("retry_unknown_create", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failedWithout(["hkCreateAttempted"]),
+  });
+  add("retry_create_attempted", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failed({ hkCreateAttempted: true, sync: { retryCount: 9, lastError: "fetch failed", syncedAt: null } }),
+  });
+  add("retry_create_attempted_null", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failed({ hkCreateAttempted: null, hkOrderNumber: "" }),
+  });
+  add("retry_unknown_create_without_sync", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failedWithout(["hkCreateAttempted", "sync", "version"]),
+  });
+  add("retry_already_waiting_for_hk_number", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: failed({ hkCreateAttempted: true, sync: needsCheck }),
+  });
+  add("retry_device_other_store", "retryOrderSync", { localOrderId: ORDER }, {
+    uid: "user-2", set: { ...bothStores, ...failed({ warehouseId: OTHER_WAREHOUSE }) },
+  });
+  add("retry_link_number_blank", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: "  " }, { uid: "user-2", set: failed() });
+  add("retry_link_number_spaces_inside", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: "HK 01" }, {
+    uid: "user-2", set: failed(),
+  });
+  add("retry_link_number_long", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: "H".repeat(65) }, {
+    uid: "user-2", set: failed(),
+  });
+  add("retry_link_number_null", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: null }, { uid: "user-2", set: failed() });
+  add("retry_link_number_not_string", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: 12345 }, {
+    uid: "user-2", set: failed(),
+  });
+  add("retry_link_not_needed", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: "HK-0001" }, {
+    uid: "user-2", set: failed(),
+  });
+  add("retry_link_already_has_number", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: " HK-0001 " }, {
+    uid: "user-2", set: failed({ hkOrderNumber: "HK-0002", hkCreateAttempted: true, sync: needsCheck }),
+  });
+  add("retry_link_not_failed", "retryOrderSync", { localOrderId: ORDER, hkOrderNumber: "HK-0001" }, {
+    uid: "user-2", set: own({ sync: needsCheck }),
   });
   add("retry_not_failed", "retryOrderSync", { localOrderId: ORDER }, { uid: "user-2", set: own() });
   add("retry_cancel_locked", "retryOrderSync", { localOrderId: ORDER }, {
@@ -1453,7 +1515,15 @@ test("sinh bộ tình huống bán tiền mặt qua backend JJL", async (t) => {
   assert.ok(byName.checkout_voucher_free_item.writes["audit_logs/pos-voucher-FREE0001X"]);
   assert.equal(byName.prepare_quote_changed.expected.error.details.reason, "ORDER_QUOTE_CHANGED");
   assert.deepEqual(Object.keys(byName.checkout_existing_paid.writes), []);
+  assert.equal(byName.prepare_new_food.writes[ordersAt(NEW_ORDER)].hkCreateAttempted, false);
+  assert.equal("hkCreateAttempted" in byName.checkout_existing_old_draft.writes[ordersAt(ORDER)], false);
   assert.equal(byName.retry_queued.expected.result.queued, true);
+  assert.equal(byName.retry_queued.writes[ordersAt(ORDER)].sync.requiresHkReconciliation, false);
+  assert.equal(byName.retry_unknown_create.expected.result.queued, false);
+  assert.equal(byName.retry_unknown_create.writes[ordersAt(ORDER)].sync.requiresHkReconciliation, true);
+  assert.deepEqual(Object.keys(byName.retry_already_waiting_for_hk_number.writes), []);
+  assert.equal(byName.retry_device_other_store.expected.error.status, "PERMISSION_DENIED");
+  assert.equal(byName.retry_link_not_needed.expected.error.message, "Đơn này không cần liên kết mã HK.");
   assert.equal(byName.orders_today_default_lead.expected.result.orders.length > 0, true);
   assert.equal(byName.formats_basic.expected.result.length, 3);
   // JPULSE chỉ cho tiền tố gồm A-Z, 0-9, ".", "-"; với các ký tự đó localeCompare khớp thứ tự mã ký tự.

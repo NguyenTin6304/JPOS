@@ -1,4 +1,5 @@
-import type { ReceiptSettings, ReceiptTheme } from "@/features/receipt/types/receipt";
+import type { ReceiptSettings } from "@/features/receipt/types/receipt";
+import { DEFAULT_RECEIPT_SETTINGS } from "@/features/receipt/config/receiptConfig";
 import type {
   RemotePosReceiptSettings,
   RemotePosReceiptSettingsPayload,
@@ -10,7 +11,10 @@ export function mapRemoteReceiptSettings(
   return {
     paperSize: remote.paper_size,
     theme: remote.theme,
-    themeMessages: remote.theme_messages as Record<ReceiptTheme, string>,
+    themeMessages: {
+      ...DEFAULT_RECEIPT_SETTINGS.themeMessages,
+      ...remote.theme_messages,
+    },
     themeMessageFontSizePt: remote.theme_message_font_size_pt,
     storeName: remote.store_name,
     storeAddress: remote.store_address,

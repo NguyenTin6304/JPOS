@@ -78,6 +78,7 @@ export interface SyncMetadata {
   retryCount: number;
   lastError: string | null;
   syncedAt: string | null;
+  requiresHkReconciliation?: boolean;
 }
 
 export type PayOSPaymentStatus =
@@ -209,6 +210,8 @@ export interface PosOrder {
   remoteOrderId?: string | null;
   cancellationOperationId?: string | null;
   syncOperationId?: string | null;
+  /** False records that the current protocol has not sent order_create. A missing value is unknown on legacy retries. */
+  hkCreateAttempted?: boolean;
   cancelledAt?: string | null;
   cancelledBy?: string | null;
   refundedAmount?: number;

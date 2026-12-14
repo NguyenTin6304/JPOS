@@ -20,7 +20,9 @@ QR cố định có thể giữ phiên PayOS cũ nên phải loại trừ bằng
   mã đơn, link, tiền tệ và số tiền vẫn phải hợp lệ.
 - Scheduler kiểm tra mỗi phút, theo lô tối đa 12 đơn, đồng thời tối đa 4 đơn.
   Các máy dùng chung lease kiểm tra PayOS để hạn chế gọi trùng và tuân thủ backoff.
-  Sau một giờ chưa đối soát, kiểm tra nền cách 5 phút; sau 24 giờ cách 30 phút.
+  Sau một giờ kể từ lần kiểm tra dự kiến đầu tiên, kiểm tra nền cách 5 phút.
+  Khi đủ 24 giờ kể từ lúc xác nhận tay, dừng gọi API PayOS và bỏ lịch kiểm tra tiếp theo.
+  Đơn chưa khớp vẫn giữ `UNVERIFIED` trong báo cáo. Webhook hợp lệ đến muộn vẫn xác minh được đơn.
 - Giao diện tại quầy kiểm tra mỗi 15 giây và khi có mạng trở lại. Đơn mới
   quá hạn được kiểm tra lại trước khi cảnh báo; cảnh báo nền có thể trễ khoảng
   một chu kỳ scheduler khi ứng dụng không mở hoặc hàng đợi nhiều đơn.

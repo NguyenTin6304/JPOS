@@ -638,11 +638,13 @@ test("a package sync also records the amount and the status text the remote repo
   assert.deepEqual(shadowRemoteResponse("order_pay_query", queried, true), {
     action: "order_pay_query", success: true, code: 0, msg: "", payStatus: 0, payStatusDesc: "to be paid",
   });
-  // A package status check answered without data says so (hkPaymentRecordIsMissing reads it).
+  // A status check answered without data says so (hkPaymentRecordIsMissing reads it): for a
+  // package since JPOS 2.0.12, for other orders since 2.0.15.
   const missing = { success: false, code: 2001, msg: "Thông tin đặt hàng thanh toán không tồn tại", data: null };
   assert.equal(shadowRemoteResponse("order_pay_query", missing, true).noData, true);
+  assert.equal(shadowRemoteResponse("order_pay_query", missing).noData, true);
   assert.equal("noData" in shadowRemoteResponse("order_pay_query", queried, true), false);
-  assert.equal("noData" in shadowRemoteResponse("order_pay_query", missing), false);
+  assert.equal("noData" in shadowRemoteResponse("order_pay", { ...missing }), false);
   // Since JPOS 2.0.10 the standard order sync reads the amount too, but not the status text.
   assert.equal(shadowRemoteResponse("order_create", created).actualPayment, 100000);
   assert.equal("payStatusDesc" in shadowRemoteResponse("order_pay_query", queried), false);

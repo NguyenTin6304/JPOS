@@ -1,6 +1,7 @@
 "use client";
 
 import { formatDateTime } from "@/lib/utils/dateFormat";
+import { useState } from "react";
 
 // =============================================================================
 // OrderDetailModal — Chi tiết đơn hàng đầy đủ
@@ -20,7 +21,7 @@ interface OrderDetailModalProps {
     order: PosOrder;
     onClose: () => void;
     isRetrying: boolean;
-    onRetrySync: () => void | Promise<void>;
+    onRetrySync?: (hkOrderNumber?: string) => void | Promise<void>;
 }
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
@@ -55,6 +56,8 @@ export default function OrderDetailModal({
     isRetrying,
     onRetrySync,
 }: OrderDetailModalProps) {
+    const [hkOrderNumber, setHkOrderNumber] = useState("");
+    const requiresHkReconciliation = order.sync.requiresHkReconciliation === true;
     const displayStatus = getOrderDisplayStatus(order);
     const isDraft = displayStatus === "DRAFT";
     const status = STATUS_LABELS[displayStatus] || STATUS_LABELS.DRAFT;
@@ -205,7 +208,7 @@ export default function OrderDetailModal({
                     {/* Sync info */}
                     <div className="p-3 bg-[var(--color-surface-hover)] rounded-xl space-y-1">
                         <p className="text-xs font-semibold text-[var(--color-text-muted)] uppercase">Đồng bộ</p>
-                        <InfoRow label="Lần thử" value={String(order.sync.retryCount)} />
+                        {!requiresHkReconciliation && <InfoRow label="Lần thử" value={String(order.sync.retryCount)} />}
                         {order.sync.syncedAt && <InfoRow label="Thời điểm" value={formatDateTime(order.sync.syncedAt)} />}
                         {order.sync.lastError && <InfoRow label="Lỗi" value={order.sync.lastError} className="text-red-400" />}
                     </div>
@@ -250,15 +253,33 @@ export default function OrderDetailModal({
                             className="mt-2 flex min-h-12 w-full touch-manipulation items-center justify-center gap-2 rounded-xl border border-amber-500 bg-amber-50 px-4 text-sm font-bold text-amber-700 active:scale-[0.98] disabled:opacity-50"
                         />
                     )}
-                    {displayStatus === "SYNC_FAILED" && (
-                        <button
-                            type="button"
-                            onClick={onRetrySync}
-                            disabled={isRetrying}
-                            className="mt-3 min-h-12 w-full touch-manipulation rounded-xl bg-[var(--color-accent)] px-4 text-sm font-bold text-white active:scale-[0.98] disabled:opacity-50"
-                        >
-                            {isRetrying ? "Đang xếp lại..." : "Thử đồng bộ lại"}
-                        </button>
+                    {displayStatus === "SYNC_FAILED" && order.orderKind !== "MEMBER_PACKAGE" && onRetrySync && (
+                        <form className="mt-3 space-y-2" onSubmit={(event) => {
+                            event.preventDefault();
+                            if (!isRetrying) void onRetrySync(requiresHkReconciliation ? hkOrderNumber.trim() : undefined);
+                        }}>
+                            {requiresHkReconciliation && (
+                                <label className="block space-y-1 text-sm">
+                                    <span>Mã đơn HK đã đối chiếu với đơn POS này</span>
+                                    <input
+                                        type="text"
+                                        required
+                                        maxLength={64}
+                                        autoComplete="off"
+                                        value={hkOrderNumber}
+                                        onChange={(event) => setHkOrderNumber(event.target.value)}
+                                        className="min-h-11 w-full rounded-xl border border-[var(--color-border)] bg-transparent px-3"
+                                    />
+                                </label>
+                            )}
+                            <button
+                                type="submit"
+                                disabled={isRetrying || (requiresHkReconciliation && !hkOrderNumber.trim())}
+                                className="min-h-12 w-full touch-manipulation rounded-xl bg-[var(--color-accent)] px-4 text-sm font-bold text-white active:scale-[0.98] disabled:opacity-50"
+                            >
+                                {isRetrying ? "Đang xếp lại..." : requiresHkReconciliation ? "Liên kết đơn HK và đồng bộ" : "Thử đồng bộ lại"}
+                            </button>
+                        </form>
                     )}
                 </div>
             </div>

@@ -636,6 +636,11 @@ function baseState() {
 
 const BASES = { base: baseState() };
 
+/** Thêm vai trò ở cửa hàng thứ hai: từ 2.0.15 đơn vẫn phải thuộc cửa hàng của máy POS đang gọi. */
+const atBothStores = (userId, roleId) => ({
+  "user_warehouse_roles/assign-5": assignment({ user_id: userId, role_id: roleId, warehouse_id: OTHER_WAREHOUSE }),
+});
+
 // Đơn. Mã đơn mới tạo trong các tình huống, và đơn soạn tay (lập lúc 09:50 giờ Việt Nam).
 const ORDER_FOOD = "ORD-1796871300000-QRF001";
 const ORDER_VOUCHER = "ORD-1796871300000-QRV001";
@@ -654,6 +659,7 @@ function cashDraft(id = ORDER_CASH, overrides = {}) {
   return {
     localOrderId: id,
     hkOrderNumber: null,
+    hkCreateAttempted: false,
     invoiceRequestToken: TOKEN,
     invoiceRequestCreatedAt: CREATED_EARLIER,
     shopId: SHOP,
@@ -847,6 +853,13 @@ function baseCalls() {
   add("create_new_hidden_product", "create", qrCart(ORDER_NEW, [line("p-hidden", 1, 10000)], 10000));
   add("create_new_viewer", "create", foodCart(), { uid: "user-3" });
   add("create_new_bad_id", "create", foodCart("ORD-123-ABC"));
+  // Từ 2.0.15 cửa hàng của đơn luôn là cửa hàng của máy, kể cả khi app không gửi.
+  add("create_new_without_warehouse", "create", (() => { const cart = foodCart(); delete cart.warehouseId; return cart; })(), {
+    payos: [created()],
+  });
+  add("create_new_device_other_store", "create", (() => { const cart = foodCart(); delete cart.warehouseId; return cart; })(), {
+    device: DEVICE_OTHER, set: atBothStores("user-1", "cashier"), payos: [created()],
+  });
   add("create_new_payos_500_then_ok", "create", foodCart(), { payos: [SERVER_ERROR, created()] });
   add("create_new_network_then_ok", "create", foodCart(), { payos: [NETWORK, created()] });
   add("create_new_timeout_then_ok", "create", foodCart(), { payos: [TIMEOUT, created()] });
@@ -900,6 +913,13 @@ function baseCalls() {
     set: { [orderPath(ORDER_CASH)]: cashDraft(ORDER_CASH, { invoiceRequestToken: "ngan" }) }, payos: [created()],
   });
   add("create_existing_other_creator", "create", foodCart(ORDER_CASH), { set: cash, uid: "user-2" });
+  add("create_existing_device_other_store", "create", (() => { const cart = foodCart(ORDER_CASH); delete cart.warehouseId; return cart; })(), {
+    set: { ...cash, ...atBothStores("user-1", "cashier") }, device: DEVICE_OTHER,
+  });
+  add("create_existing_old_draft", "create", foodCart(ORDER_CASH), {
+    set: { [orderPath(ORDER_CASH)]: (() => { const doc = cashDraft(); delete doc.hkCreateAttempted; return doc; })() },
+    payos: [created()],
+  });
   add("create_existing_other_store_user", "create", foodCart(ORDER_CASH), { set: cash, uid: "user-4" });
   add("create_existing_paid_cash", "create", foodCart(ORDER_CASH), {
     set: { [orderPath(ORDER_CASH)]: paidCash(ORDER_CASH) },
@@ -1000,6 +1020,10 @@ function baseCalls() {
   add("cancel_no_attempt", "cancel", order(ORDER_CASH), { set: cash });
   add("status_no_attempt", "status", order(ORDER_CASH), { set: cash });
   add("status_missing_order", "status", order(ORDER_NEW));
+  // Người tạo đơn mà không còn quyền bán hàng cũng không xem được thanh toán.
+  add("status_creator_without_sales_permission", "status", order(ORDER_CASH), {
+    uid: "user-3", set: { [orderPath(ORDER_CASH)]: cashDraft(ORDER_CASH, { createdBy: "user-3" }) },
+  });
   add("status_bad_id", "status", { localOrderId: 42 });
   add("resume_no_attempt", "resume", order(ORDER_CASH), { set: cash });
   add("recreate_no_attempt", "recreate", order(ORDER_CASH), { set: cash, payos: [created()] });
@@ -1104,8 +1128,14 @@ function derivedCalls() {
   add("status_backoff", "status", order(ORDER_FOOD), onFood({
     set: foodLease({ leaseId: null, leaseUntil: 0, nextAllowedAt: 0, backoffUntil: T_SOON + 4000 }),
   }));
-  add("status_by_lead", "status", order(ORDER_FOOD), onFood({ uid: "user-2", payos: [info("PENDING")] }));
+  // Từ 2.0.15 chỉ người tạo đơn, trên máy của đúng cửa hàng, làm việc được với thanh toán của đơn.
+  add("status_by_lead", "status", order(ORDER_FOOD), onFood({ uid: "user-2" }));
   add("status_by_other_store", "status", order(ORDER_FOOD), onFood({ uid: "user-4" }));
+  for (const action of ["status", "timeout", "resume", "recreate", "cancel"]) {
+    add(`${action}_device_other_store`, action, order(ORDER_FOOD), onFood({
+      device: DEVICE_OTHER, set: atBothStores("user-1", "cashier"),
+    }));
+  }
   add("status_creating_attempt", "status", order(ORDER_FOOD), onFood({
     set: foodPatch((doc) => { const attempt = currentAttempt(doc); attempt.status = "CREATING"; withoutLink(attempt); }),
   }));
@@ -1258,7 +1288,9 @@ function derivedCalls() {
     payos: [cancelled()],
   }));
   add("cancel_paid_order", "cancel", order(ORDER_FOOD), { base: "qr_paid", now: T_DISPLAY_OVER });
-  add("cancel_by_lead", "cancel", order(ORDER_FOOD), onFood({ uid: "user-2", payos: [info("PENDING"), cancelled()] }));
+  add("cancel_by_lead", "cancel", order(ORDER_FOOD), onFood({ uid: "user-2" }));
+  add("resume_by_lead", "resume", order(ORDER_FOOD), onFood({ uid: "user-2" }));
+  add("recreate_by_lead", "recreate", order(ORDER_FOOD), onFood({ now: T_LINK_OVER, uid: "user-2" }));
   add("cancel_vouchers", "cancel", order(ORDER_VOUCHER), onVoucher({
     payos: [voucherInfo("PENDING"), cancelled({ amount: 108000 })],
   }));
@@ -1272,6 +1304,9 @@ function derivedCalls() {
   const leadPatch = (mutate) => patched("qr_pending_lead", ORDER_LEAD, mutate);
   add("manual_confirm_cashier_no_permission", "manual-confirm", order(ORDER_LEAD), onLead({ uid: "user-1" }));
   add("manual_confirm_not_creator", "manual-confirm", order(ORDER_FOOD), onFood({ uid: "user-2" }));
+  add("manual_confirm_device_other_store", "manual-confirm", order(ORDER_LEAD), onLead({
+    device: DEVICE_OTHER, set: atBothStores("user-2", "lead"),
+  }));
   add("manual_confirm_cancelled_attempt", "manual-confirm", order(ORDER_LEAD), onLead({
     set: leadPatch((doc) => { currentAttempt(doc).status = "CANCELLED"; }),
   }));
@@ -1297,8 +1332,41 @@ function derivedCalls() {
   add("reconcile_check_two_hours", "reconcile-check", order(ORDER_LEAD), onConfirmed({
     now: T_SOON + 2 * HOUR_MS, payos: [info("PENDING")],
   }));
-  add("reconcile_check_next_day", "reconcile-check", order(ORDER_LEAD), onConfirmed({
-    now: T_SOON + 26 * HOUR_MS, payos: [info("PENDING")],
+  // Đúng 1 giờ sau hạn vẫn giãn 1 phút; quá 1 giờ mới thành 5 phút.
+  add("reconcile_check_one_hour_after_due", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 65 * MINUTE_MS, payos: [info("PENDING")],
+  }));
+  // Từ 2.0.15 chỉ đối soát trong 24 giờ kể từ lúc trả tiền.
+  add("reconcile_check_last_before_deadline", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 24 * HOUR_MS - 4 * MINUTE_MS, payos: [info("PENDING")],
+  }));
+  add("reconcile_check_next_check_at_deadline", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 24 * HOUR_MS - 5 * MINUTE_MS, payos: [info("PENDING")],
+  }));
+  add("reconcile_check_next_check_before_deadline", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 24 * HOUR_MS - 5 * MINUTE_MS - 1, payos: [info("PENDING")],
+  }));
+  add("reconcile_check_short_timeout_near_deadline", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 24 * HOUR_MS - 2000, payos: [info("PENDING")],
+  }));
+  add("reconcile_check_next_day", "reconcile-check", order(ORDER_LEAD), onConfirmed({ now: T_SOON + 26 * HOUR_MS }));
+  add("reconcile_check_next_day_again", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 26 * HOUR_MS, set: confirmedPatch((doc) => { doc.payosReconciliation.nextCheckAt = null; }),
+  }));
+  add("reconcile_check_next_day_legacy", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 26 * HOUR_MS, set: confirmedPatch((doc) => { delete doc.payosReconciliation; }),
+  }));
+  add("reconcile_check_next_day_stored_payment", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 26 * HOUR_MS,
+    set: confirmedPatch((doc) => Object.assign(currentAttempt(doc), {
+      status: "PAID", paidAt: iso(T_SOON + 30 * SECOND_MS), paidAmount: 15000, confirmationSource: "API_CHECK",
+    })),
+  }));
+  add("reconcile_check_bad_paid_at", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    set: confirmedPatch((doc) => { doc.paidAt = "khong-phai-ngay"; delete doc.payosReconciliation; }), payos: [info("PENDING")],
+  }));
+  add("reconcile_check_no_dates", "reconcile-check", order(ORDER_LEAD), onConfirmed({
+    set: confirmedPatch((doc) => { delete doc.paidAt; delete doc.paymentDetails.manualConfirmation; }),
   }));
   add("reconcile_check_payos_500", "reconcile-check", order(ORDER_LEAD), onConfirmed({ payos: [SERVER_ERROR] }));
   add("reconcile_check_payos_timeout", "reconcile-check", order(ORDER_LEAD), onConfirmed({ payos: [TIMEOUT] }));
@@ -1343,6 +1411,16 @@ function derivedCalls() {
   add("reconcile_ack_legacy", "reconcile-ack", order(ORDER_LEAD), onConfirmed({
     set: confirmedPatch((doc) => { delete doc.payosReconciliation; }),
   }));
+  add("reconcile_ack_legacy_next_day", "reconcile-ack", order(ORDER_LEAD), onConfirmed({
+    now: T_SOON + 26 * HOUR_MS, set: confirmedPatch((doc) => { delete doc.payosReconciliation; }),
+  }));
+  add("reconcile_ack_legacy_no_dates", "reconcile-ack", order(ORDER_LEAD), onConfirmed({
+    set: confirmedPatch((doc) => {
+      delete doc.payosReconciliation;
+      delete doc.paidAt;
+      delete doc.paymentDetails.manualConfirmation;
+    }),
+  }));
   add("reconcile_ack_again", "reconcile-ack", order(ORDER_LEAD), onConfirmed({
     set: confirmedPatch((doc) => { doc.payosReconciliation.acknowledgedBy = ["user-2"]; }),
   }));
@@ -1354,6 +1432,14 @@ function derivedCalls() {
   }));
   add("closeout_unverified_still_pending", "reconcile-closeout", closeout(), onConfirmed({
     set: CLOSEOUT_ORDERS, payos: [info("PENDING")],
+  }));
+  // Kết ca hôm sau: đơn quá 24 giờ chưa xác minh thì không hỏi PayOS nữa; đơn đã có bằng chứng trả tiền vẫn được sửa.
+  add("closeout_next_day_unverified", "reconcile-closeout", closeout(), onConfirmed({ now: T_SOON + 26 * HOUR_MS }));
+  add("closeout_next_day_stored_payment", "reconcile-closeout", closeout(), onConfirmed({
+    now: T_SOON + 26 * HOUR_MS,
+    set: confirmedPatch((doc) => Object.assign(currentAttempt(doc), {
+      status: "PAID", paidAt: iso(T_SOON + 30 * SECOND_MS), paidAmount: 15000, confirmationSource: "WEBHOOK",
+    })),
   }));
   add("closeout_verified_qr", "reconcile-closeout", closeout(), { base: "qr_paid", now: T_DISPLAY_OVER, uid: "user-2" });
 
@@ -1521,6 +1607,8 @@ function ruleCases() {
   variant("confirmed_without_link", "manual_confirmed", (doc) => { for (const attempt of doc.paymentDetails.attempts) delete attempt.paymentLinkId; });
   variant("confirmed_no_paid_at", "manual_confirmed", (doc) => { delete doc.paidAt; });
   variant("confirmed_bad_paid_at", "manual_confirmed", (doc) => { doc.paidAt = "khong-phai-ngay"; delete doc.paymentDetails.manualConfirmation; });
+  variant("confirmed_bad_paid_at_with_confirmation", "manual_confirmed", (doc) => { doc.paidAt = "khong-phai-ngay"; });
+  variant("confirmed_paid_at_null", "manual_confirmed", (doc) => { doc.paidAt = null; });
   variant("confirmed_webhook_attempt", "manual_confirmed", (doc) => Object.assign(currentAttempt(doc), {
     status: "PAID", paidAmount: 15000, confirmationSource: "WEBHOOK",
   }));
@@ -1555,6 +1643,7 @@ function ruleCases() {
       isPayOSOrder: reconciliationPolicy.isPayOSOrder(doc),
       needsReconciliation: reconciliationPolicy.needsPayOSReconciliation(doc),
       dueAt: reconciliationPolicy.payOSReconciliationDueAt(doc),
+      deadline: reconciliationPolicy.payOSReconciliationDeadline(doc),
       confirmedAttempt: reconciliationPolicy.confirmedPayOSAttempt(doc) ?? null,
       reprice: outcomeOf(() => orderFunctions.assertOrderCanBeRepriced(doc)),
       revenueEligible: orderLifecycle.isRevenueEligibleOrder(doc),
@@ -1720,6 +1809,21 @@ test("sinh bộ tình huống thanh toán QR qua backend JJL", async (t) => {
   assert.equal(byName.reconcile_check_paid.payos[0].timeout, 3000);
   assert.equal(byName.reconcile_check_paid.expected.result.verified, true);
   assert.equal(byName.reconcile_check_lease_busy.sleeps.length, 36);
+  const nextCheckOf = (name) => byName[name].writes[orderPath(ORDER_LEAD)].payosReconciliation.nextCheckAt;
+  assert.equal(nextCheckOf("reconcile_check_one_hour_after_due"), iso(T_SOON + 66 * MINUTE_MS));
+  assert.equal(nextCheckOf("reconcile_check_next_check_at_deadline"), null);
+  assert.equal(nextCheckOf("reconcile_check_next_check_before_deadline"), iso(T_SOON + 24 * HOUR_MS - 1));
+  assert.equal(byName.reconcile_check_short_timeout_near_deadline.payos[0].timeout, 2000);
+  assert.equal(nextCheckOf("reconcile_check_next_day"), null);
+  assert.deepEqual(operations("reconcile_check_next_day"), ["payos-reconcile-retry"]);
+  assert.deepEqual(byName.reconcile_check_next_day_again.writes, {});
+  assert.equal(byName.reconcile_check_next_day_stored_payment.expected.result.verified, true);
+  assert.deepEqual(byName.closeout_next_day_unverified.writes, {});
+  assert.equal(byName.create_new_without_warehouse.expected.result.payment.status, "PENDING");
+  assert.equal(byName.create_new_device_other_store.writes[orderPath(ORDER_NEW)].warehouseId, OTHER_WAREHOUSE);
+  for (const name of ["status_by_lead", "cancel_by_lead", "status_device_other_store", "create_existing_device_other_store"]) {
+    assert.equal(byName[name].expected.error.message, "Bạn không có quyền truy cập thanh toán của đơn hàng này.", name);
+  }
   assert.equal(byName.closeout_reconciles_unverified.payos.length, 1);
   assert.equal(byName.frame_runtime_flag_off.expected.result.paymentRuntime.pollingIntervalMs, 15000);
   assert.equal(byName.settings_save_emoji_name.expected.result.settings.accountName, "AB 🍿");

@@ -59,6 +59,8 @@ const valueStyle: CSSProperties = {
     fontVariantNumeric: "tabular-nums",
 };
 
+const CHRISTMAS_ASSET_PATH = "/assets/receipt/christmas";
+
 interface ThemeMessageBannerProps {
     theme: ReceiptTheme;
     message: string;
@@ -140,6 +142,7 @@ const ReceiptDocument: React.FC<ReceiptDocumentProps> = ({
     const profile = RECEIPT_PAPER_PROFILES[settings.paperSize];
     const resolvedPrintableWidthMm = printableWidthMm ?? profile.printableWidthMm;
     const isCompact = settings.paperSize === "POS58";
+    const isChristmas = settings.theme === "CHRISTMAS";
     const horizontalAndBottomPaddingMm = isCompact ? 3 : 4;
     const resolvedTopMarginMm = normalizePrintTopMarginMm(topMarginMm);
     const fontWeights = settings.fontWeights;
@@ -187,8 +190,20 @@ const ReceiptDocument: React.FC<ReceiptDocumentProps> = ({
                 fontSize: isCompact ? "10px" : "11.5px",
                 lineHeight: 1.1,
                 overflowWrap: "anywhere",
+                position: isChristmas ? "relative" : undefined,
+                isolation: isChristmas ? "isolate" : undefined,
+                paintOrder: isChristmas ? "stroke fill" : undefined,
+                WebkitTextStroke: isChristmas ? "1.2px #fff" : undefined,
             }}
         >
+            {isChristmas && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                    src={`${CHRISTMAS_ASSET_PATH}/decorations.svg#weight-${100 * Math.round(fontWeights.decoration / 100)}`}
+                    alt=""
+                    style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: -1, pointerEvents: "none" }}
+                />
+            )}
 
             <header style={{ textAlign: "center" }}>
                 {settings.showLogo && settings.logoDataUrl && (
@@ -410,6 +425,21 @@ const ReceiptDocument: React.FC<ReceiptDocumentProps> = ({
                     <div style={{ borderTop: "1px dashed #000", paddingTop: "3mm", fontWeight: fontWeights.footer }}>
                         {afterSalesText}
                     </div>
+                )}
+                {isChristmas && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                        src={`${CHRISTMAS_ASSET_PATH}/bd-buffy-rice-trim-the-tree.svg`}
+                        alt=""
+                        style={{
+                            display: "block",
+                            width: "30mm",
+                            height: "30mm",
+                            margin: "3mm auto 0",
+                            objectFit: "contain",
+                            filter: "contrast(1.3) grayscale(1)",
+                        }}
+                    />
                 )}
                 {footerMessage && (
                     <div style={{ marginTop: "2.5mm", fontWeight: fontWeights.footer }}>

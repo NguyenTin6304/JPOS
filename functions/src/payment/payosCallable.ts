@@ -73,30 +73,33 @@ export const payosPayment = onCall(
           return await createPayOSPaymentForUser(userId, {
             ...payload,
             deviceId: device.id,
-          });
+            warehouseId: device.warehouseId,
+          }, device.warehouseId);
         }
         if (action === "status") {
-          return await getPayOSPaymentStatusForUser(userId, payload);
+          return await getPayOSPaymentStatusForUser(userId, payload, device.warehouseId);
         }
         if (action === "timeout") {
           return await handlePayOSPaymentTimeoutForUser(
             userId,
             payload,
+            device.warehouseId,
           );
         }
         if (action === "resume") {
-          return await resumePayOSPaymentForUser(userId, payload);
+          return await resumePayOSPaymentForUser(userId, payload, device.warehouseId);
         }
         if (action === "recreate") {
-          return await recreatePayOSPaymentForUser(userId, payload);
+          return await recreatePayOSPaymentForUser(userId, payload, device.warehouseId);
         }
         if (action === "cancel") {
-          return await cancelPayOSPaymentForUser(userId, payload);
+          return await cancelPayOSPaymentForUser(userId, payload, device.warehouseId);
         }
         if (action === "manual-confirm") {
           return await confirmPayOSPaymentManuallyForUser(
             userId,
             payload,
+            device.warehouseId,
           );
         }
         if (action === "get-fallback-settings") {

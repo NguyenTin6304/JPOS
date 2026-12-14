@@ -72,6 +72,7 @@ export interface SyncMetadata {
   retryCount: number;
   lastError: string | null;
   syncedAt: string | null; // ISO 8601 string
+  requiresHkReconciliation?: boolean;
 }
 
 /** PayOS status stored locally for each generated payment link. */

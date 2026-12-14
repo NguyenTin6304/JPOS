@@ -54,6 +54,12 @@ export const RECEIPT_THEMES: Array<{
     description: "Hoa văn hình thoi tối giản",
     defaultMessage: "Chúc mừng năm mới – An khang thịnh vượng",
   },
+  {
+    id: "CHRISTMAS",
+    label: "Giáng sinh",
+    description: "Họa tiết xám nhạt và hình B.Duck cuối biên lai",
+    defaultMessage: "Chúc mừng Giáng sinh!",
+  },
 ];
 
 export const RECEIPT_FONT_WEIGHT_OPTIONS: Array<{
@@ -75,6 +81,7 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
     CLASSIC: "",
     NATIONAL_DAY: "Chúc mừng ngày Quốc khánh 2/9",
     TET: "Chúc mừng năm mới – An khang thịnh vượng",
+    CHRISTMAS: "Chúc mừng Giáng sinh!",
   },
   themeMessageFontSizePt: 10,
   storeName: "JOY POS",

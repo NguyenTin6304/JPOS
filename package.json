@@ -1,6 +1,6 @@
 {
     "name": "pos-system",
-    "version": "2.0.12",
+    "version": "2.0.15",
     "private": true,
     "scripts": {
         "dev": "next dev --port 3000",

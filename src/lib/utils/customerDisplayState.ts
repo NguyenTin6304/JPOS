@@ -149,10 +149,12 @@ export function createCustomerDisplayState(
     input.discountAmount ?? 0,
   );
   const order = currentOrder ?? input.lastOrder;
-  const isPaid =
+  const isCancelled = input.orderStatus === "CANCELLED";
+  const isPaid = !isCancelled && (
     (input.orderStatus !== null && input.orderStatus !== "DRAFT") ||
     input.payment.session?.status === "PAID" ||
-    input.payment.nextAction === "COMPLETED";
+    input.payment.nextAction === "COMPLETED"
+  );
 
   if (isPaid && order) {
     return {
@@ -166,6 +168,7 @@ export function createCustomerDisplayState(
   if (!currentOrder) return createIdleCustomerDisplayState("CONNECTED");
 
   const hasTransferSession =
+    !isCancelled &&
     input.paymentMethod === "QR_CODE" &&
     (input.payment.session !== null ||
       input.payment.fixedTransfer !== null ||

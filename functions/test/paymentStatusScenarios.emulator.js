@@ -13,6 +13,7 @@
 //     node test/paymentStatusScenarios.emulator.js
 //
 // Dữ liệu đều là dữ liệu giả.
+const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 
 const PROJECT = "demo-jjl-payment-status";
@@ -193,11 +194,19 @@ function run({ name, order: document }) {
   }
 }
 
+function jposCommit() {
+  try {
+    return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+  } catch {
+    return "unknown";
+  }
+}
+
 const cases = [...CRAFTED, ...shadowOrders(input)].map(run);
 fs.writeFileSync(
   output,
   `${JSON.stringify({
-    source: "JPOS ce091d9, functions/src/payment/paymentStatusProjection.ts (paymentStatusSnapshot)",
+    source: `JPOS ${jposCommit()}, functions/src/payment/paymentStatusProjection.ts (paymentStatusSnapshot)`,
     cases,
   }, null, 1)}\n`,
 );

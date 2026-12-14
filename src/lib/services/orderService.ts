@@ -4,6 +4,8 @@
 // Màn hình khách đồng bộ local-first giữa hai cửa sổ và không truy vấn tại đây.
 // =============================================================================
 
+import { httpsCallable } from "firebase/functions";
+import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import type {
   PosOrder,
@@ -233,17 +235,22 @@ export async function fetchCloseoutOrders(
 
 export async function retryOrderSync(
   localOrderId: string,
+  hkOrderNumber?: string,
 ): Promise<{ localOrderId: string; status: OrderStatus; queued: boolean }> {
-  const callable = posCallable<
-    {
-      action: "retryOrderSync";
-      payload: { localOrderId: string };
-    },
-    { localOrderId: string; status: OrderStatus; queued: boolean }
-  >("getPosAuthSession");
+  type Request = {
+    action: "retryOrderSync";
+    payload: { localOrderId: string; hkOrderNumber?: string };
+  };
+  type Result = { localOrderId: string; status: OrderStatus; queued: boolean };
+  // JJL step C: linking an HK order number asks HK for that order first, and the
+  // JJL backend does not call HK. So that case always goes to Cloud Functions,
+  // whatever the routing says.
+  const callable = hkOrderNumber
+    ? httpsCallable<Request, Result>(functions, "getPosAuthSession")
+    : posCallable<Request, Result>("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "retryOrderSync" as const,
-    payload: { localOrderId },
+    payload: { localOrderId, ...(hkOrderNumber ? { hkOrderNumber } : {}) },
   }));
   return result.data;
 }

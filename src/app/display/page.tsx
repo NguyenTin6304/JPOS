@@ -12,6 +12,7 @@ import { useCustomerDisplayAdvertisingBridge } from "@/lib/hooks/useCustomerDisp
 import { useCustomerPaymentCountdown } from "@/lib/hooks/useCustomerPaymentCountdown";
 import { useCustomerDisplayState } from "@/lib/hooks/useCustomerDisplayState";
 import { useCustomerDisplayControl } from "@/lib/hooks/useCustomerDisplayControl";
+import { getCustomerDisplayCopy } from "@/lib/utils/customerDisplayI18n";
 
 export default function CustomerDisplayPage() {
     useCustomerDisplayAdvertisingBridge();
@@ -51,6 +52,11 @@ export default function CustomerDisplayPage() {
 
     return (
         <main className="flex h-screen flex-col overflow-hidden bg-[var(--color-background)]">
+            {state.connectionStatus === "DISCONNECTED" ? (
+                <div role="status" className="shrink-0 bg-[var(--color-background)] px-4 py-2 text-center text-sm text-[var(--color-text-primary)]">
+                    {getCustomerDisplayCopy(control.language).cashierConnectionPending}
+                </div>
+            ) : null}
             <div className={`grid min-h-0 flex-1 gap-3 overflow-y-auto p-2 ${contentLayout}`}>
                 <AdvertisingCarousel
                     slides={advertisingSlides}

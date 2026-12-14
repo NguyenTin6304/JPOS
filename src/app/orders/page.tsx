@@ -74,6 +74,7 @@ export default function OrderHistoryPage() {
         effectiveWarehouseId || undefined,
     );
     const canReadOrderHistory = canReadAllOrders || hasPermission(ORDER_HISTORY_OWN_TODAY_PERMISSION, effectiveWarehouseId || undefined);
+    const canRetrySync = hasPermission("pos.orders.retry_sync", effectiveWarehouseId || undefined);
     const reportDate = canReadAllOrders ? selectedDate : today;
     const historyQuery = useMemo(() => {
         if (!effectiveWarehouseId) return null;
@@ -82,6 +83,7 @@ export default function OrderHistoryPage() {
     }, [effectiveWarehouseId, reportDate, user?.uid, canReadAllOrders]);
     const storedQueryKey = useOrderHistoryStore((state) => state.queryKey);
     const orders = canReadOrderHistory && historyQuery && storedQueryKey === orderHistoryQueryKey(historyQuery) ? storedOrders : EMPTY_ORDERS;
+    const displayedOrder = orders.find((order) => order.localOrderId === selectedOrder?.localOrderId);
     useEffect(() => () => useOrderHistoryStore.getState().reset(), [user?.uid, effectiveWarehouseId, canReadAllOrders, canReadOrderHistory]);
 
     // Auth guard
@@ -158,30 +160,27 @@ export default function OrderHistoryPage() {
         return () => clearTimeout(timer);
     }, [highlightedOrderId]);
 
-    const handleRetrySync = useCallback(async (orderToRetry?: PosOrder) => {
-        const targetOrder = orderToRetry || selectedOrder;
-        if (!targetOrder) return;
+    const handleRetrySync = useCallback(async (targetOrder: PosOrder, hkOrderNumber?: string) => {
         setIsRetrying(true);
         try {
-            await showPromise(retryOrderSync(targetOrder.localOrderId), {
+            await showPromise(retryOrderSync(targetOrder.localOrderId, hkOrderNumber).then((result) => {
+                if (!result.queued) throw new Error("Hãy xem trạng thái mới nhất trong chi tiết đơn.");
+                return result;
+            }), {
                 loading: "Đang xếp lại đơn...",
                 success: "Đã xếp lại đơn",
                 error: "Không thể đồng bộ lại",
-                successDescription: "Hệ thống sẽ tiếp tục thanh toán đơn ở chế độ nền.",
-                errorDescription: "Vui lòng kiểm tra cấu hình thanh toán và thử lại.",
+                successDescription: "Hệ thống sẽ tiếp tục đồng bộ đơn sang HK.",
+                errorDescription: (error) => error instanceof Error ? error.message : "Vui lòng thử lại.",
             });
-            if (historyQuery) {
-                await fetchOrders(historyQuery);
-            }
-            if (selectedOrder && selectedOrder.localOrderId === targetOrder.localOrderId) {
-                setSelectedOrder(null);
-            }
+            setSelectedOrder((current) => current?.localOrderId === targetOrder.localOrderId ? null : current);
         } catch (error: unknown) {
             console.error("[Lịch sử đơn] Không thể đồng bộ lại:", error);
         } finally {
             setIsRetrying(false);
+            if (historyQuery) void fetchOrders(historyQuery).catch(() => undefined);
         }
-    }, [selectedOrder, fetchOrders, historyQuery]);
+    }, [fetchOrders, historyQuery]);
 
     // Stats calculation
     const totalRevenue = useMemo(
@@ -378,7 +377,10 @@ export default function OrderHistoryPage() {
                             <OrderTable
                                 orders={filteredOrders}
                                 onSelectOrder={setSelectedOrder}
-                                onRetrySync={(order) => void handleRetrySync(order)}
+                                onRetrySync={canRetrySync ? (order) => {
+                                    if (order.sync.requiresHkReconciliation) setSelectedOrder(order);
+                                    else void handleRetrySync(order);
+                                } : undefined}
                                 isLoading={isLoadingOrders && orders.length === 0}
                                 highlightedOrderId={highlightedOrderId}
                             />
@@ -388,11 +390,12 @@ export default function OrderHistoryPage() {
             </main>
 
             {/* Detail Modal */}
-            {selectedOrder && orders.some((order) => order.localOrderId === selectedOrder.localOrderId) && (
+            {displayedOrder && (
                 <OrderDetailModal
-                    order={selectedOrder}
+                    key={displayedOrder.localOrderId}
+                    order={displayedOrder}
                     isRetrying={isRetrying}
-                    onRetrySync={() => void handleRetrySync()}
+                    onRetrySync={canRetrySync ? (hkOrderNumber) => handleRetrySync(displayedOrder, hkOrderNumber) : undefined}
                     onClose={() => setSelectedOrder(null)}
                 />
             )}

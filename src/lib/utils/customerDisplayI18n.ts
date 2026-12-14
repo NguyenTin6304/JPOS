@@ -2,6 +2,7 @@ import type { CustomerDisplayLanguage } from "@/lib/types/customerDisplayControl
 
 const COPY = {
   vi: {
+    cashierConnectionPending: "Đang chờ kết nối với quầy thu ngân",
     orderTitle: "Đơn hàng của bạn",
     productCount: (count: number) => `${count} sản phẩm`,
     member: "Thành viên",
@@ -48,6 +49,7 @@ const COPY = {
     seeYouAgain: "Hẹn gặp lại quý khách trong lần mua sắm tiếp theo",
   },
   en: {
+    cashierConnectionPending: "Waiting for the cashier connection",
     orderTitle: "Your order",
     productCount: (count: number) => `${count} ${count === 1 ? "item" : "items"}`,
     member: "Member",
@@ -94,6 +96,7 @@ const COPY = {
     seeYouAgain: "We look forward to seeing you again",
   },
   zh: {
+    cashierConnectionPending: "正在等待连接收银台",
     orderTitle: "您的订单",
     productCount: (count: number) => `${count} 件商品`,
     member: "会员",

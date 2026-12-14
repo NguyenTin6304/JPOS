@@ -81,6 +81,8 @@ let initial;
 let unmirroredWrites;
 let writeWithoutCommand;
 let allowTwoWritesPerCommand;
+let stopAfterOperation;
+let stopped;
 let orderId;
 let payos;
 let hk;
@@ -290,6 +292,8 @@ function reset() {
   unmirroredWrites = 0;
   writeWithoutCommand = false;
   allowTwoWritesPerCommand = false;
+  stopAfterOperation = null;
+  stopped = false;
   payos = { links: new Map() };
   hk = { orders: new Map(), script: {}, calls: [], created: 0 };
   store = new Map([
@@ -386,7 +390,7 @@ const input = (overrides = {}) => ({
 });
 const unavailable = () => new ConnectionError("PayOS is down");
 
-const create = (overrides) => createPayOSPaymentForUser(USER, input(overrides));
+const create = (overrides) => createPayOSPaymentForUser(USER, input(overrides), WAREHOUSE);
 const reconcile = (action) => handlePayOSReconciliation(USER, device, action, reference());
 
 function markPaidAtPayOS(orderCode) {
@@ -466,7 +470,10 @@ function hkDefault(action, body) {
     return { json: { success: Boolean(remote), code: remote ? 0 : 404, msg: remote ? "" : "order not found", data: { orderNumber: body.OrderNumber } } };
   }
   if (action === "order_pay_query") {
-    const paid = hk.orders.get(body.OrderNumber)?.paid === true;
+    if (!hk.orders.has(body.OrderNumber)) {
+      return { json: { success: false, code: 2001, msg: "Thông tin đặt hàng thanh toán không tồn tại", data: null } };
+    }
+    const paid = hk.orders.get(body.OrderNumber).paid === true;
     return {
       json: {
         success: true,
@@ -506,6 +513,7 @@ test.before(() => {
   db.collection = (name) => new Query(name);
   db.getAll = (...refs) => Promise.all(refs.map((ref) => ref.get()));
   db.runTransaction = async (work) => {
+    if (stopped) throw new Error("the instance stopped");
     const writes = [];
     const result = await work({
       get: (ref) => ref.get(),
@@ -543,6 +551,7 @@ test.before(() => {
       redemptionsAfter: redemptions(),
     });
     unmirroredWrites = 0;
+    if (stopAfterOperation && command.operation === stopAfterOperation) stopped = true;
     return new Response(JSON.stringify({ result: "applied", reason: null }), { status: 200 });
   };
 });
@@ -610,7 +619,7 @@ scenario("a member and several lines, paid after a status check", async () => {
   });
   tick(MINUTE);
   markPaidAtPayOS(currentCode());
-  await getPayOSPaymentStatusForUser(USER, reference());
+  await getPayOSPaymentStatusForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-paid"]);
 
 scenario("a QR over a cash draft that was prepared first", async () => {
@@ -624,27 +633,27 @@ scenario("a QR over a cash draft that was prepared first", async () => {
 scenario("a QR cancelled at the POS, PayOS confirms", async () => {
   await create();
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-status"]);
 
 scenario("a QR cancelled while PayOS cannot be reached", async () => {
   await create();
   tick(MINUTE);
   payos.getError = unavailable();
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-local-cancel"]);
 
 scenario("a QR whose cancellation request fails", async () => {
   await create();
   tick(MINUTE);
   payos.cancelError = unavailable();
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-local-cancel"]);
 
 scenario("the cashier cancels while PayOS is creating the QR", async () => {
   payos.whileCreating = async () => {
     payos.whileCreating = null;
-    await cancelPayOSPaymentForUser(USER, reference());
+    await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
   };
   await create();
 }, ["qr-stage", "payos-reserve", "payos-status"]);
@@ -653,19 +662,19 @@ scenario("a status check that cannot reach PayOS, then a processing payment", as
   await create();
   tick(MINUTE);
   payos.getError = new Error("network down");
-  await assert.rejects(getPayOSPaymentStatusForUser(USER, reference()));
+  await assert.rejects(getPayOSPaymentStatusForUser(USER, reference(), WAREHOUSE));
   tick(MINUTE);
   payos.getError = null;
-  await getPayOSPaymentStatusForUser(USER, reference());
+  await getPayOSPaymentStatusForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   payos.links.get(currentCode()).status = "PROCESSING";
-  await handlePayOSPaymentTimeoutForUser(USER, reference());
+  await handlePayOSPaymentTimeoutForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-connection-error", "payos-status", "payos-status"]);
 
 scenario("the display window ends and the same QR is shown again", async () => {
   await create();
   tick(6 * MINUTE);
-  await resumePayOSPaymentForUser(USER, reference());
+  await resumePayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   await webhook(currentCode());
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-resume", "payos-paid"]);
@@ -675,7 +684,7 @@ scenario("the QR expires and a new one is created", async () => {
   const first = currentCode();
   tick(16 * MINUTE);
   payos.links.get(first).status = "EXPIRED";
-  await recreatePayOSPaymentForUser(USER, reference());
+  await recreatePayOSPaymentForUser(USER, reference(), WAREHOUSE);
   assert.notEqual(currentCode(), first);
   tick(MINUTE);
   await webhook(currentCode());
@@ -685,9 +694,9 @@ scenario("an older QR is paid after a new one replaced it", async () => {
   await create();
   const first = currentCode();
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
-  await recreatePayOSPaymentForUser(USER, reference());
+  await recreatePayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   await webhook(first);
 }, [
@@ -698,7 +707,7 @@ scenario("an older QR is paid after a new one replaced it", async () => {
 scenario("manual confirmation, failed checks, a warning, then PayOS confirms", async () => {
   await create();
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
   tick(6 * MINUTE);
   await reconcile("reconcile-check");
   tick(MINUTE);
@@ -718,9 +727,9 @@ scenario("manual confirmation, failed checks, a warning, then PayOS confirms", a
 scenario("manual confirmation after the QR was cancelled, checked by the schedule", async () => {
   await create();
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
   tick(6 * MINUTE);
   await reconcilePendingPayOSPayments.run({});
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-status", "payos-manual-confirm", "payos-reconcile-retry"]);
@@ -728,14 +737,14 @@ scenario("manual confirmation after the QR was cancelled, checked by the schedul
 scenario("a webhook arrives after manual confirmation", async () => {
   await create();
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   await webhook(currentCode());
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-manual-confirm", "payos-paid"]);
 
 scenario("an old manual confirmation gets its reconciliation schedule", async () => {
   await create();
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
   const legacy = order();
   delete legacy.payosReconciliation;
   store.set(orderPath(), legacy);
@@ -743,6 +752,70 @@ scenario("an old manual confirmation gets its reconciliation schedule", async ()
   tick(MINUTE);
   await reconcile("reconcile-list");
 }, ["payos-reconcile-init"]);
+
+const nextCheckAfter = (since) => Date.parse(order().payosReconciliation.nextCheckAt) - since;
+
+scenario("a manual confirmation is checked less often after an hour and no more after 24 hours", async () => {
+  await create();
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
+  const paidAt = Date.parse(order().paidAt);
+  tick(6 * MINUTE);
+  await reconcilePendingPayOSPayments.run({});
+  assert.equal(nextCheckAfter(Date.parse(order().updatedAt)), MINUTE);
+  tick(2 * 60 * MINUTE);
+  await reconcilePendingPayOSPayments.run({});
+  assert.equal(nextCheckAfter(Date.parse(order().updatedAt)), 5 * MINUTE);
+  // The next check would fall after the deadline: this one is the last.
+  clockMs = paidAt + 24 * 60 * MINUTE - 3 * MINUTE;
+  await reconcilePendingPayOSPayments.run({});
+  assert.equal(order().payosReconciliation.nextCheckAt, null);
+  const last = order();
+  clockMs = paidAt + 24 * 60 * MINUTE + MINUTE;
+  await reconcile("reconcile-check");
+  await reconcilePendingPayOSPayments.run({});
+  assert.deepEqual(order(), last);
+}, [
+  "qr-stage", "payos-reserve", "payos-link", "payos-manual-confirm",
+  "payos-reconcile-retry", "payos-reconcile-retry", "payos-reconcile-retry",
+]);
+
+scenario("a manual confirmation the schedule could not check within 24 hours", async () => {
+  await create();
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
+  const { updatedAt } = order();
+  tick(25 * 60 * MINUTE);
+  await reconcilePendingPayOSPayments.run({});
+  // Only the next check is dropped: the order keeps its updatedAt and no check is recorded.
+  assert.equal(order().payosReconciliation.nextCheckAt, null);
+  assert.equal(order().payosReconciliation.lastCheckedAt, undefined);
+  assert.equal(order().updatedAt, updatedAt);
+}, ["qr-stage", "payos-reserve", "payos-link", "payos-manual-confirm", "payos-reconcile-retry"]);
+
+scenario("an old manual confirmation older than 24 hours gets a schedule that is already over", async () => {
+  await create();
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
+  const legacy = order();
+  delete legacy.payosReconciliation;
+  store.set(orderPath(), legacy);
+  restartRecording();
+  tick(25 * 60 * MINUTE);
+  await reconcile("reconcile-ack");
+  assert.equal(order().payosReconciliation.nextCheckAt, null);
+}, ["payos-reconcile-init", "payos-reconcile-ack"]);
+
+scenario("an old manual confirmation without paidAt is dated by the confirmation", async () => {
+  await create();
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
+  const legacy = order();
+  delete legacy.payosReconciliation;
+  store.set(orderPath(), { ...legacy, paidAt: "unknown" });
+  restartRecording();
+  tick(10 * MINUTE);
+  await reconcile("reconcile-check");
+  tick(MINUTE);
+  markPaidAtPayOS(currentCode());
+  await reconcile("reconcile-check");
+}, ["payos-reconcile-retry", "payos-paid"]);
 
 scenario("the schedule drops the check of a verified order", async () => {
   await create();
@@ -761,7 +834,7 @@ scenario("PayOS cannot create the QR: fixed account, confirmed by hand", async (
   payos.createError = unavailable();
   await create();
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-failed", "fixed-activate", "fixed-confirm"]);
 
 scenario("PayOS returns no QR: fixed account, then cancelled", async () => {
@@ -769,20 +842,20 @@ scenario("PayOS returns no QR: fixed account, then cancelled", async () => {
   payos.noQr = true;
   await create();
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-status", "fixed-activate", "fixed-cancel"]);
 
 scenario("a store that only uses its fixed account", async () => {
   saveFixedTransferSettings({ fixedTransferOnly: true, accountName: "Nguyễn Văn A ~ (Cty)" });
   await create({ items: [{ goodsId: "combo", quantity: 2 }] });
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "fixed-activate", "fixed-confirm"]);
 
 scenario("a cancelled QR, then the customer pays cash", async () => {
   await create();
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   await checkoutPosOrderForUser(USER, { ...input(), paymentMethodId: "CASH" });
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-status", "checkout"]);
@@ -820,14 +893,14 @@ scenario("QR with a free ticket and a percent voucher, paid after a status check
   });
   tick(MINUTE);
   markPaidAtPayOS(currentCode());
-  await getPayOSPaymentStatusForUser(USER, reference());
+  await getPayOSPaymentStatusForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-paid"]);
 
 scenario("QR with a voucher cancelled at the POS, then paid in cash", async () => {
   const order = { items: [{ goodsId: "vé", quantity: 2 }], voucherCodes: ["FREE-0001"] };
   await create(order);
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   await cash(order);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-status", "checkout"]);
@@ -836,13 +909,13 @@ scenario("QR with a voucher, PayOS unreachable: released at the POS", async () =
   await create({ items: [{ goodsId: "vé", quantity: 2 }], voucherCodes: ["FREE-0002"] });
   tick(MINUTE);
   payos.getError = unavailable();
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-local-cancel"]);
 
 scenario("QR with a voucher confirmed by hand", async () => {
   await create({ items: [{ goodsId: "combo", quantity: 2 }], voucherCodes: ["ITEM-0001"] });
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-manual-confirm"]);
 
 scenario("QR with a voucher expires, the new QR is paid", async () => {
@@ -851,7 +924,7 @@ scenario("QR with a voucher expires, the new QR is paid", async () => {
   const first = currentCode();
   tick(16 * MINUTE);
   payos.links.get(first).status = "EXPIRED";
-  await recreatePayOSPaymentForUser(USER, reference());
+  await recreatePayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   await webhook(currentCode());
 }, ["qr-stage", "payos-reserve", "payos-link", "payos-status", "payos-reserve", "payos-link", "payos-paid"]);
@@ -861,14 +934,14 @@ scenario("fixed account with a voucher, confirmed by hand", async () => {
   payos.createError = unavailable();
   await create({ items: [{ goodsId: "vé", quantity: 2 }], voucherCodes: ["FREE-0001"] });
   tick(MINUTE);
-  await confirmPayOSPaymentManuallyForUser(USER, reference());
+  await confirmPayOSPaymentManuallyForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "payos-reserve", "payos-failed", "fixed-activate", "fixed-confirm"]);
 
 scenario("fixed account only, with a voucher, cancelled", async () => {
   saveFixedTransferSettings({ fixedTransferOnly: true });
   await create({ items: [{ goodsId: "vé", quantity: 2 }], voucherCodes: ["FREE-0001"] });
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
 }, ["qr-stage", "fixed-activate", "fixed-cancel"]);
 
 test("a retried transaction sends only what the committed run recorded", async () => {
@@ -905,6 +978,10 @@ test("no command is sent when a transaction fails", async () => {
 });
 
 // --- The 鲸舰 synchronization after payment, and the invoice request token (round 4) ---
+//
+// Since JPOS 2.0.15 the order says whether order_create (hkCreateAttempted) and
+// order_pay (remotePaymentAttemptedAt) were sent, before they are sent. When
+// nobody knows what order_create did, a cashier links the 鲸舰 order by hand.
 
 const snapshotOfValue = (value) => ({
   exists: value !== undefined,
@@ -921,18 +998,51 @@ async function written(write) {
   await onOrderLocalPaid.run({ data: { before: snapshotOfValue(before), after: snapshotOfValue(order()) }, params: { orderId } });
 }
 
+/** The function instance stops right after it commits and reports `operation`: that run writes nothing more. */
+async function stopAfter(operation, run) {
+  stopAfterOperation = operation;
+  await assert.rejects(run(), /the instance stopped/);
+  stopAfterOperation = null;
+  stopped = false;
+}
+
 const refused = (code, msg) => () => ({ json: { success: false, code, msg, data: null } });
 const unreachable = () => { throw new TypeError("fetch failed"); };
+const payStatus = (status, msg = "") => (body) => ({
+  json: { success: true, code: 0, msg, data: { orderNumber: body.OrderNumber, payStatus: status } },
+});
+const NO_PAYMENT_RECORD = "Thông tin đặt hàng thanh toán không tồn tại";
 // Since JPOS 2.0.10 a cash checkout completes in one write.
 const plainCash = () => written(() => cash());
+const retry = (overrides = {}) => retryPosOrderSyncForUser(USER, { ...reference(), ...overrides }, WAREHOUSE);
+const runSchedule = () => retryFailedOrderSyncs.run({});
+const hkActions = () => hk.calls.map((call) => call.action);
 const syncedOrder = () => {
   const { status, syncStatus, paymentStatus, hkOrderNumber, version, sync } = order();
   return { status, syncStatus, paymentStatus, hkOrderNumber, version, sync };
 };
+/** An order written by JPOS before 2.0.15 does not say whether order_create was sent. */
+function forgetCreateAttempt(changes = {}) {
+  const old = { ...order(), ...changes };
+  delete old.hkCreateAttempted;
+  store.set(orderPath(), old);
+  restartRecording();
+}
+const NEW_ORDER_SYNC = ["sync-claim", "sync-create-attempt", "sync-remote-order", "sync-pay-attempt", "sync-finish"];
+const PAY_AGAIN = ["sync-claim", "sync-pay-attempt", "sync-finish"];
+const NEEDS_MANUAL_CHECK = {
+  retryCount: 5,
+  lastError: "Cần đối chiếu với HK và nhập mã đơn HK đã xác minh trước khi đồng bộ lại.",
+  syncedAt: null,
+  requiresHkReconciliation: true,
+};
 
 scenario("cash, then synchronized to 鲸舰", async () => {
-  await plainCash();
-  assert.deepEqual(hk.calls.map((call) => call.action), ["order_create", "order_pay", "order_pay_query"]);
+  await cash();
+  assert.equal(order().hkCreateAttempted, false);
+  const before = { exists: false };
+  await onOrderLocalPaid.run({ data: { before, after: snapshotOfValue(order()) }, params: { orderId } });
+  assert.deepEqual(hkActions(), ["order_create", "order_pay", "order_pay_query"]);
   // Without a voucher, 鲸舰 settles the full order with its own payment method.
   assert.deepEqual(hk.calls[1].body, { OrderNumber: "O-FAKE-0001", PayAmount: null });
   assert.deepEqual(syncedOrder(), {
@@ -940,17 +1050,19 @@ scenario("cash, then synchronized to 鲸舰", async () => {
     syncStatus: "SYNC_SUCCESS",
     paymentStatus: "PAID",
     hkOrderNumber: "O-FAKE-0001",
-    version: 3,
+    version: 5,
     sync: { retryCount: 0, lastError: null, syncedAt: order().updatedAt },
   });
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
+  assert.equal(order().hkCreateAttempted, true);
+  assert.equal(steps.at(-2).documentAfter.remotePaymentAttemptedAt, steps.at(-2).documentAfter.updatedAt);
+}, ["checkout", ...NEW_ORDER_SYNC]);
 
 scenario("a QR paid by webhook, then synchronized", async () => {
   await create();
   tick(MINUTE);
   await written(() => webhook(currentCode()));
   assert.equal(order().status, "SYNC_SUCCESS");
-}, ["qr-stage", "payos-reserve", "payos-link", "payos-paid", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["qr-stage", "payos-reserve", "payos-link", "payos-paid", ...NEW_ORDER_SYNC]);
 
 scenario("a cash voucher order is paid at 鲸舰 for the amount 鲸舰 quotes", async () => {
   // Since JPOS 2.0.10 order_pay sends the actualPayment 鲸舰 quoted at order_create,
@@ -960,9 +1072,20 @@ scenario("a cash voucher order is paid at 鲸舰 for the amount 鲸舰 quotes", 
   assert.deepEqual(hk.calls[1].body, { OrderNumber: "O-FAKE-0001", PayAmount: 333 });
   assert.equal(order().remoteActualPayment, 333);
   assert.equal(order().status, "SYNC_SUCCESS");
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC]);
 
-scenario("鲸舰 refuses the order, the schedule queues it again and it goes through", async () => {
+scenario("鲸舰 puts spaces around the order number", async () => {
+  hk.script.order_create = [() => {
+    hk.orders.set("O-FAKE-0007", { paid: false });
+    return { json: { success: true, code: 0, msg: "", data: { orderNumber: "\u00a0 O-FAKE-0007 \n", actualPayment: "222" } } };
+  }];
+  await plainCash();
+  assert.equal(order().hkOrderNumber, "O-FAKE-0007");
+  assert.equal(order().remoteActualPayment, 222);
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, ["checkout", ...NEW_ORDER_SYNC]);
+
+scenario("鲸舰 refuses the order: a cashier checks it there and links the order number", async () => {
   hk.script.order_create = [refused(1001, "Goods not found")];
   await plainCash();
   assert.deepEqual(syncedOrder(), {
@@ -970,39 +1093,93 @@ scenario("鲸舰 refuses the order, the schedule queues it again and it goes thr
     syncStatus: "SYNC_FAILED",
     paymentStatus: "PAID",
     hkOrderNumber: null,
-    version: 2,
-    sync: { retryCount: 1, lastError: "order_create thất bại: [1001] Goods not found", syncedAt: null },
+    version: 3,
+    sync: NEEDS_MANUAL_CHECK,
   });
-  tick(5 * MINUTE);
-  await written(() => retryFailedOrderSyncs.run({}));
-  // The schedule keeps the count of failed tries; the success keeps it too.
-  assert.deepEqual(order().sync, { retryCount: 1, lastError: null, syncedAt: order().updatedAt });
-  assert.equal(order().status, "SYNC_SUCCESS");
-}, ["checkout", "sync-claim", "sync-finish", "sync-requeue", "sync-claim", "sync-remote-order", "sync-finish"]);
+  // Neither the schedule nor a plain retry sends order_create a second time.
+  tick(6 * MINUTE);
+  await written(runSchedule);
+  assert.deepEqual(await retry(), { localOrderId: orderId, status: "SYNC_FAILED", queued: false });
+  assert.equal(order().version, 3);
+  tick(MINUTE);
+  hk.orders.set("O-HAND-0001", { paid: false });
+  await written(async () => {
+    assert.equal((await retry({ hkOrderNumber: " O-HAND-0001 " })).queued, true);
+    assert.deepEqual(order().sync, { retryCount: 0, lastError: null, syncedAt: null, requiresHkReconciliation: false });
+  });
+  assert.equal(order().hkOrderNumber, "O-HAND-0001");
+  assert.deepEqual(hkActions(), ["order_create", "order_pay_query", "order_pay_query", "order_pay", "order_pay_query"]);
+  // The success replaces the whole sync map, the flag included.
+  assert.deepEqual(order().sync, { retryCount: 0, lastError: null, syncedAt: order().updatedAt });
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-finish", "sync-retry", ...PAY_AGAIN]);
 
-scenario("鲸舰 cannot be reached when the order is created", async () => {
+scenario("鲸舰 cannot be reached when the order is created; the linked order was already paid there", async () => {
   hk.script.order_create = [() => ({ status: 502, statusText: "Bad Gateway" })];
   await plainCash();
-  assert.equal(order().sync.lastError, "HK API HTTP error: 502 Bad Gateway");
-}, ["checkout", "sync-claim", "sync-finish"]);
+  assert.deepEqual(order().sync, NEEDS_MANUAL_CHECK);
+  tick(MINUTE);
+  hk.orders.set("O-HAND-0002", { paid: true });
+  await written(() => retry({ hkOrderNumber: "O-HAND-0002" }));
+  assert.equal(order().status, "SYNC_SUCCESS");
+  assert.equal(order().remotePaymentAttemptedAt, undefined);
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-finish", "sync-retry", "sync-claim", "sync-finish"]);
 
 scenario("鲸舰 answers order_create without an order number", async () => {
   hk.script.order_create = [() => ({ json: { success: true, code: 0, msg: "", data: {} } })];
   await plainCash();
-  assert.equal(order().sync.lastError, "order_create không trả về orderNumber.");
-}, ["checkout", "sync-claim", "sync-finish"]);
+  assert.deepEqual(order().sync, NEEDS_MANUAL_CHECK);
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-finish"]);
+
+scenario("鲸舰 answers order_create with a blank order number", async () => {
+  hk.script.order_create = [() => ({ json: { success: true, code: 0, msg: "", data: { orderNumber: "  " } } })];
+  await plainCash();
+  assert.equal(order().hkOrderNumber, null);
+  assert.deepEqual(order().sync, NEEDS_MANUAL_CHECK);
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-finish"]);
+
+test("an HK order number that 鲸舰 does not confirm, or that another order has, is not linked", async () => {
+  reset();
+  hk.script.order_create = [unreachable];
+  await plainCash();
+  const before = order();
+  const sent = steps.length;
+  await assert.rejects(retry({ hkOrderNumber: "O-NONE" }), { code: "failed-precondition" });
+  hk.orders.set("O-TAKEN", { paid: true });
+  store.set("pos_orders/ORD-1794300000000-OTHER1", { localOrderId: "ORD-1794300000000-OTHER1", hkOrderNumber: "O-TAKEN" });
+  await assert.rejects(retry({ hkOrderNumber: "O-TAKEN" }), { code: "already-exists" });
+  await assert.rejects(retry({ hkOrderNumber: "O TAKEN" }), { code: "invalid-argument" });
+  await assert.rejects(retryPosOrderSyncForUser(USER, reference(), "w2"), { code: "permission-denied" });
+  assert.deepEqual(order(), before);
+  assert.equal(steps.length, sent);
+});
+
+scenario("the payment fails at 鲸舰, the schedule queues the order again and it goes through", async () => {
+  hk.script.order_pay = [refused(2001, "Pay failed")];
+  await plainCash();
+  assert.deepEqual(syncedOrder(), {
+    status: "SYNC_FAILED",
+    syncStatus: "SYNC_FAILED",
+    paymentStatus: "PAID",
+    hkOrderNumber: "O-FAKE-0001",
+    version: 5,
+    sync: { retryCount: 1, lastError: "order_pay thất bại: [2001] Pay failed", syncedAt: null },
+  });
+  tick(5 * MINUTE);
+  await written(runSchedule);
+  // The schedule keeps the count of failed tries; the success keeps it too.
+  assert.deepEqual(order().sync, { retryCount: 1, lastError: null, syncedAt: order().updatedAt });
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, ["checkout", ...NEW_ORDER_SYNC, "sync-requeue", ...PAY_AGAIN]);
 
 scenario("the payment fails at 鲸舰, a cashier retries it by hand", async () => {
   hk.script.order_pay = [refused(2001, "Pay failed")];
   await plainCash();
-  assert.equal(order().hkOrderNumber, "O-FAKE-0001");
-  assert.equal(order().sync.lastError, "order_pay thất bại: [2001] Pay failed");
   tick(MINUTE);
-  await written(() => retryPosOrderSyncForUser(USER, reference()));
+  await written(() => retry());
   // The order already exists at 鲸舰: the retry checks its payment first, then pays it.
-  assert.deepEqual(hk.calls.slice(3).map((call) => call.action), ["order_pay_query", "order_pay", "order_pay_query"]);
+  assert.deepEqual(hkActions().slice(3), ["order_pay_query", "order_pay", "order_pay_query"]);
   assert.deepEqual(order().sync, { retryCount: 0, lastError: null, syncedAt: order().updatedAt });
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish", "sync-retry", "sync-claim", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC, "sync-retry", ...PAY_AGAIN]);
 
 scenario("the answer to order_pay is lost, the retry finds the order paid", async () => {
   hk.script.order_pay = [(body) => {
@@ -1012,37 +1189,217 @@ scenario("the answer to order_pay is lost, the retry finds the order paid", asyn
   await plainCash();
   assert.equal(order().sync.lastError, "fetch failed");
   tick(5 * MINUTE);
-  await written(() => retryFailedOrderSyncs.run({}));
-  assert.deepEqual(hk.calls.slice(2).map((call) => call.action), ["order_pay_query"]);
+  await written(runSchedule);
+  assert.deepEqual(hkActions().slice(2), ["order_pay_query"]);
   assert.equal(order().status, "SYNC_SUCCESS");
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish", "sync-requeue", "sync-claim", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC, "sync-requeue", "sync-claim", "sync-finish"]);
+
+scenario("a retry pays only when 鲸舰 says the order is to be paid or its payment failed", async () => {
+  hk.script.order_pay = [unreachable];
+  await plainCash();
+  tick(MINUTE);
+  // order_pay was sent, so a missing payment record no longer means "never paid".
+  hk.script.order_pay_query = [refused(2001, NO_PAYMENT_RECORD)];
+  await written(() => retry());
+  assert.equal(order().sync.lastError, `HK chưa xác nhận đơn có thể thanh toán lại: ${NO_PAYMENT_RECORD}`);
+  tick(MINUTE);
+  hk.script.order_pay_query = [payStatus(1, "Paying")];
+  await written(() => retry());
+  assert.deepEqual(order().sync, {
+    retryCount: 1, lastError: "HK chưa xác nhận đơn có thể thanh toán lại: Paying", syncedAt: null,
+  });
+  tick(MINUTE);
+  hk.script.order_pay_query = [payStatus("3", "Payment failed")];
+  await written(() => retry());
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, [
+  "checkout", ...NEW_ORDER_SYNC,
+  "sync-retry", "sync-claim", "sync-finish",
+  "sync-retry", "sync-claim", "sync-finish",
+  "sync-retry", ...PAY_AGAIN,
+]);
 
 scenario("鲸舰 reports the payment although order_pay failed", async () => {
   hk.script.order_pay = [(body) => {
     hk.orders.get(body.OrderNumber).paid = true;
     return { json: { success: false, code: 3001, msg: "Already paid", data: null } };
   }];
-  hk.script.order_pay_query = [(body) => ({
-    json: { success: true, code: 0, msg: "", data: { orderNumber: body.OrderNumber, payStatus: "2" } },
-  })];
+  hk.script.order_pay_query = [payStatus("2")];
   await plainCash();
   assert.equal(order().status, "SYNC_SUCCESS");
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC]);
 
 scenario("鲸舰 accepts the payment but does not report it paid", async () => {
-  hk.script.order_pay_query = [(body) => ({
-    json: { success: true, code: 0, msg: "Processing", data: { orderNumber: body.OrderNumber, payStatus: 1 } },
-  })];
+  hk.script.order_pay_query = [payStatus(1, "Processing")];
   await plainCash();
   assert.equal(order().sync.lastError, "order_pay_query chưa xác nhận đã thanh toán: Processing");
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC]);
 
 scenario("鲸舰 cannot be reached when the payment is checked", async () => {
   hk.script.order_pay_query = [unreachable];
   await plainCash();
   assert.equal(order().sync.lastError, "fetch failed");
   assert.equal(order().hkOrderNumber, "O-FAKE-0001");
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC]);
+
+scenario("鲸舰 cannot be reached when a retry checks the payment first", async () => {
+  hk.script.order_pay = [refused(2001, "Pay failed")];
+  await plainCash();
+  tick(MINUTE);
+  hk.script.order_pay_query = [unreachable];
+  await written(() => retry());
+  assert.deepEqual(order().sync, { retryCount: 1, lastError: "fetch failed", syncedAt: null });
+}, ["checkout", ...NEW_ORDER_SYNC, "sync-retry", "sync-claim", "sync-finish"]);
+
+// --- The function instance stops halfway (JPOS 2.0.15: the schedule recovers orders stuck in SYNCING) ---
+
+scenario("the worker stops after it claims the order: nothing was sent, so the order is simply queued again", async () => {
+  await stopAfter("sync-claim", plainCash);
+  assert.equal(order().status, "SYNCING");
+  tick(4 * MINUTE);
+  await written(runSchedule);
+  assert.equal(order().status, "SYNCING");
+  tick(2 * MINUTE);
+  await written(runSchedule);
+  assert.equal(order().status, "SYNC_SUCCESS");
+  assert.equal(hk.created, 1);
+}, ["checkout", "sync-claim", "sync-requeue", ...NEW_ORDER_SYNC]);
+
+scenario("the worker stops while 鲸舰 creates the order: a cashier has to check it there", async () => {
+  await stopAfter("sync-create-attempt", plainCash);
+  assert.equal(hk.created, 1);
+  tick(6 * MINUTE);
+  await written(runSchedule);
+  assert.deepEqual(syncedOrder(), {
+    status: "SYNC_FAILED",
+    syncStatus: "SYNC_FAILED",
+    paymentStatus: "PAID",
+    hkOrderNumber: null,
+    version: 3,
+    sync: NEEDS_MANUAL_CHECK,
+  });
+  tick(MINUTE);
+  await written(() => retry({ hkOrderNumber: "O-FAKE-0001" }));
+  assert.equal(order().status, "SYNC_SUCCESS");
+  assert.equal(hk.created, 1);
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-requeue", "sync-retry", ...PAY_AGAIN]);
+
+scenario("the worker stops before the payment: without a payment record at 鲸舰 the next run pays for the first time", async () => {
+  await stopAfter("sync-remote-order", plainCash);
+  tick(6 * MINUTE);
+  hk.script.order_pay_query = [refused(2001, ` ${NO_PAYMENT_RECORD.toUpperCase().normalize("NFD")} `)];
+  await written(runSchedule);
+  assert.deepEqual(hkActions(), ["order_create", "order_pay_query", "order_pay", "order_pay_query"]);
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-remote-order", "sync-requeue", ...PAY_AGAIN]);
+
+scenario("the worker stops before the payment, and 鲸舰 gives another error 2001", async () => {
+  await stopAfter("sync-remote-order", plainCash);
+  tick(6 * MINUTE);
+  hk.script.order_pay_query = [refused(2001, "Store closed")];
+  await written(runSchedule);
+  assert.equal(order().sync.lastError, "HK chưa xác nhận đơn có thể thanh toán lại: Store closed");
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-remote-order", "sync-requeue", "sync-claim", "sync-finish"]);
+
+scenario("the worker stops while 鲸舰 takes the payment: the next run finds it paid", async () => {
+  await stopAfter("sync-pay-attempt", plainCash);
+  tick(6 * MINUTE);
+  await written(runSchedule);
+  assert.deepEqual(hkActions(), ["order_create", "order_pay", "order_pay_query", "order_pay_query"]);
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, [
+  "checkout", "sync-claim", "sync-create-attempt", "sync-remote-order", "sync-pay-attempt",
+  "sync-requeue", "sync-claim", "sync-finish",
+]);
+
+scenario("the schedule recovers the order while its slow worker is still running", async () => {
+  // 鲸舰 answers order_create after six minutes; by then the order belongs to nobody.
+  hk.script.order_create = [async () => {
+    tick(6 * MINUTE);
+    await runSchedule();
+    return { json: { success: true, code: 0, msg: "", data: { orderNumber: "O-LATE-0001", actualPayment: 222 } } };
+  }];
+  await plainCash();
+  assert.deepEqual(hkActions(), ["order_create"]);
+  assert.equal(order().hkOrderNumber, null);
+  assert.deepEqual(order().sync, NEEDS_MANUAL_CHECK);
+}, ["checkout", "sync-claim", "sync-create-attempt", "sync-requeue"]);
+
+// --- Orders written by JPOS before 2.0.15: nothing says whether order_create was sent ---
+
+scenario("an old paid order is tracked when the trigger sees its first paid revision", async () => {
+  await cash();
+  forgetCreateAttempt();
+  const after = order();
+  const draft = { ...after, status: "DRAFT" };
+  await onOrderLocalPaid.run({ data: { before: snapshotOfValue(draft), after: snapshotOfValue(after) }, params: { orderId } });
+  assert.equal(steps[0].documentAfter.hkCreateAttempted, false);
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, NEW_ORDER_SYNC);
+
+scenario("an old paid order changed before the trigger ran: a cashier has to check it at 鲸舰", async () => {
+  await cash();
+  const after = order();
+  delete after.hkCreateAttempted;
+  forgetCreateAttempt({ updatedAt: new Date().toISOString() });
+  const draft = { ...after, status: "DRAFT" };
+  await onOrderLocalPaid.run({ data: { before: snapshotOfValue(draft), after: snapshotOfValue(after) }, params: { orderId } });
+  assert.deepEqual(hk.calls, []);
+  assert.deepEqual(order().sync, NEEDS_MANUAL_CHECK);
+  assert.equal("hkCreateAttempted" in order(), false);
+}, ["sync-claim", "sync-finish"]);
+
+const OLD_FAILURE = {
+  status: "SYNC_FAILED",
+  syncStatus: "SYNC_FAILED",
+  version: 2,
+  sync: { retryCount: 2, lastError: "fetch failed", syncedAt: null },
+};
+
+scenario("an old failed order without an HK number: the schedule asks for a manual check once", async () => {
+  await cash();
+  forgetCreateAttempt(OLD_FAILURE);
+  tick(5 * MINUTE);
+  await written(runSchedule);
+  assert.equal(order().status, "SYNC_FAILED");
+  assert.deepEqual(order().sync, NEEDS_MANUAL_CHECK);
+  tick(5 * MINUTE);
+  await written(runSchedule);
+  assert.deepEqual(hk.calls, []);
+}, ["sync-requeue"]);
+
+scenario("an old failed order without an HK number: a cashier's retry asks for a manual check once", async () => {
+  await cash();
+  forgetCreateAttempt({ ...OLD_FAILURE, sync: { ...OLD_FAILURE.sync, retryCount: 7 } });
+  tick(MINUTE);
+  assert.deepEqual(await retry(), { localOrderId: orderId, status: "SYNC_FAILED", queued: false });
+  // More failed tries than the limit stay as they are.
+  assert.deepEqual(order().sync, { ...NEEDS_MANUAL_CHECK, retryCount: 7 });
+  assert.equal((await retry()).queued, false);
+}, ["sync-retry"]);
+
+scenario("an old failed order with an HK number is paid again", async () => {
+  await cash();
+  hk.orders.set("O-OLD-0001", { paid: false });
+  forgetCreateAttempt({ ...OLD_FAILURE, hkOrderNumber: "O-OLD-0001", remoteActualPayment: null });
+  tick(5 * MINUTE);
+  await written(runSchedule);
+  assert.deepEqual(hkActions(), ["order_pay_query", "order_pay", "order_pay_query"]);
+  assert.equal(order().status, "SYNC_SUCCESS");
+}, ["sync-requeue", ...PAY_AGAIN]);
+
+scenario("an order whose total is not a whole number never reaches 鲸舰", async () => {
+  await cash();
+  store.set(orderPath(), { ...order(), totalAmount: 222.5 });
+  restartRecording();
+  const after = order();
+  const draft = { ...after, status: "DRAFT" };
+  await onOrderLocalPaid.run({ data: { before: snapshotOfValue(draft), after: snapshotOfValue(after) }, params: { orderId } });
+  assert.deepEqual(hk.calls, []);
+  assert.deepEqual(order().sync, {
+    retryCount: 1, lastError: "Tổng tiền đơn POS không hợp lệ; cần đối soát trước khi đồng bộ OpenAPI.", syncedAt: null,
+  });
+}, ["sync-claim", "sync-finish"]);
 
 scenario("cash for a product sold only in Vietnam: nothing goes to 鲸舰", async () => {
   // A JPULSE Vietnam setting (JPOS 2.0.10): sold at its own price and VAT, never sent to 鲸舰.
@@ -1072,19 +1429,19 @@ scenario("a second delivery of the trigger writes nothing", async () => {
   await onOrderLocalPaid.run(event);
   await onOrderLocalPaid.run(event);
   assert.equal(hk.calls.length, 3);
-}, ["checkout", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["checkout", ...NEW_ORDER_SYNC]);
 
 scenario("after five failed tries only a cashier can queue the order again", async () => {
-  hk.script.order_create = [unreachable];
+  hk.script.order_pay = [refused(2001, "Pay failed")];
   await plainCash();
   store.set(orderPath(), { ...order(), sync: { ...order().sync, retryCount: 5 } });
   restartRecording();
   tick(5 * MINUTE);
-  await retryFailedOrderSyncs.run({});
+  await runSchedule();
   assert.equal(order().status, "SYNC_FAILED");
-  await written(() => retryPosOrderSyncForUser(USER, reference()));
+  await written(() => retry());
   assert.equal(order().status, "SYNC_SUCCESS");
-}, ["sync-retry", "sync-claim", "sync-remote-order", "sync-finish"]);
+}, ["sync-retry", ...PAY_AGAIN]);
 
 scenario("an old order gets its invoice request token when its receipt is opened", async () => {
   await plainCash();
@@ -1278,7 +1635,7 @@ scenario("a package QR cancelled at the POS, then paid in cash", async () => {
   tick(MINUTE);
   await create({ items: [{ goodsId: "pkg-percent", quantity: 1 }], uid: PACKAGE_MEMBER.uid, member: PACKAGE_MEMBER });
   tick(MINUTE);
-  await cancelPayOSPaymentForUser(USER, reference());
+  await cancelPayOSPaymentForUser(USER, reference(), WAREHOUSE);
   tick(MINUTE);
   assert.equal((await sellPackageForCash()).status, "SYNC_SUCCESS");
   assert.equal(order().paymentMethodId, "CASH");

@@ -19,7 +19,7 @@ export interface RemotePosReceiptSettings {
   warehouse_id: string;
   version: number;
   paper_size: "POS58" | "POS80" | "POS82";
-  theme: "CLASSIC" | "NATIONAL_DAY" | "TET";
+  theme: "CLASSIC" | "NATIONAL_DAY" | "TET" | "CHRISTMAS";
   theme_messages: Record<string, string>;
   theme_message_font_size_pt: number;
   store_name: string;

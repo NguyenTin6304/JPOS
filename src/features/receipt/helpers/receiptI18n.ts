@@ -123,6 +123,7 @@ const KNOWN_SETTING_TEXT: Record<ReceiptLanguage, Record<string, string>> = {
             "After-sales support: please keep this receipt.",
         "Cảm ơn Quý khách và hẹn gặp lại!": "Thank you and see you again!",
         "Chúc mừng ngày Quốc khánh 2/9": "Happy Vietnam National Day!",
+        "Chúc mừng Giáng sinh!": "Merry Christmas!",
         "Chúc mừng năm mới – An khang thịnh vượng":
             "Happy New Year – Wishing you prosperity and good health!",
     },
@@ -132,6 +133,7 @@ const KNOWN_SETTING_TEXT: Record<ReceiptLanguage, Record<string, string>> = {
             "售后服务：请妥善保管此收据。",
         "Cảm ơn Quý khách và hẹn gặp lại!": "感谢您的光临，期待再次见到您！",
         "Chúc mừng ngày Quốc khánh 2/9": "越南国庆节快乐！",
+        "Chúc mừng Giáng sinh!": "圣诞快乐！",
         "Chúc mừng năm mới – An khang thịnh vượng":
             "新年快乐，祝您平安健康、万事兴旺！",
     },
@@ -141,6 +143,7 @@ const DEFAULT_THEME_MESSAGES: Record<ReceiptTheme, string> = {
     CLASSIC: "",
     NATIONAL_DAY: "Chúc mừng ngày Quốc khánh 2/9",
     TET: "Chúc mừng năm mới – An khang thịnh vượng",
+    CHRISTMAS: "Chúc mừng Giáng sinh!",
 };
 
 export function getReceiptCopy(language: ReceiptLanguage): ReceiptCopy {

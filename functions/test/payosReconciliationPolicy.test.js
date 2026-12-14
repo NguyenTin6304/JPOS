@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isPayOSOrder, needsPayOSReconciliation, payOSReconciliationDueAt, confirmedPayOSAttempt } = require("../lib/payment/payosReconciliationPolicy");
+const { isPayOSOrder, needsPayOSReconciliation, payOSReconciliationDeadline, payOSReconciliationDueAt, confirmedPayOSAttempt } = require("../lib/payment/payosReconciliationPolicy");
 
 function order() {
   return {
@@ -39,4 +39,13 @@ test("repair requires exact amounts and provider confirmation evidence", () => {
   assert.equal(confirmedPayOSAttempt(value), attempt);
   attempt.paidAmount = 1000;
   assert.equal(confirmedPayOSAttempt(value), undefined);
+});
+
+test("reconciliation deadline is 24 hours after completion, with a fallback for legacy orders", () => {
+  const value = order();
+  assert.equal(payOSReconciliationDeadline(value), Date.parse("2026-10-07T02:00:00.000Z"));
+  value.paidAt = "invalid";
+  assert.equal(payOSReconciliationDeadline(value), 0);
+  value.paymentDetails.manualConfirmation = { confirmedAt: "2026-10-06T03:00:00.000Z" };
+  assert.equal(payOSReconciliationDeadline(value), Date.parse("2026-10-07T03:00:00.000Z"));
 });

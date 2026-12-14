@@ -23,7 +23,8 @@ function request(path, uid, method = "GET", body) {
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
 }
-const orderId = "ORD-1791208105614-ABC123";
+const orderPrefix = `ORD-${Date.now()}`;
+const orderId = `${orderPrefix}-ABC123`;
 const orderRef = db.collection("pos_orders").doc(orderId);
 const device = { id: "test-device", warehouseId: "test-warehouse" };
 const attempt = { orderCode: 123, status: "PENDING", amount: 2000, paymentLinkId: "test-link", createdAt: new Date().toISOString(), linkExpiresAt: new Date(Date.now() + 900000).toISOString(), displayExpiresAt: new Date(Date.now() + 300000).toISOString() };
@@ -78,9 +79,16 @@ test("atomic realtime, access revocation and distributed payment checks", async 
   await markPayOSPaymentPaid(orderRef, 123, { ...payment, confirmationSource: "WEBHOOK" });
   assert.deepEqual((await orderRef.get()).data().paymentDetails.attempts[0], first.paymentDetails.attempts[0], "duplicate confirmation cannot rewrite paidAt/source");
 
-  await orderRef.set(order);
-  await markPayOSPaymentPaid(orderRef, 123, payment);
-  const lateWatch = await createPaymentWatch("test-owner", device, orderId);
+  const lateOrderId = `${orderPrefix}-ABC124`;
+  const lateOrderRef = db.collection("pos_orders").doc(lateOrderId);
+  const lateAttempt = { ...attempt, orderCode: 124, paymentLinkId: "test-late-link" };
+  await lateOrderRef.set({ ...order, localOrderId: lateOrderId, paymentDetails: {
+    provider: "payos", currentOrderCode: lateAttempt.orderCode, attempts: [lateAttempt],
+  } });
+  await markPayOSPaymentPaid(lateOrderRef, lateAttempt.orderCode, {
+    ...payment, orderCode: lateAttempt.orderCode, paymentLinkId: lateAttempt.paymentLinkId,
+  });
+  const lateWatch = await createPaymentWatch("test-owner", device, lateOrderId);
   assert.equal((await db.doc(`pos_payment_status/${lateWatch.watchId}`).get()).data().orderStatus, "LOCAL_PAID", "initial snapshot captures payment before subscription");
 
   const provider = require("../lib/services/payosService");
@@ -97,10 +105,11 @@ test("atomic realtime, access revocation and distributed payment checks", async 
     get: async () => { throw new Error("No provider GET is needed while the attempt is CREATING"); },
   } });
   try {
-    await orderRef.set({ ...order, shopId: 20692, paymentDetails: null, items: [{ goodsId: "test-goods", goodsName: "Test", price: 2000, quantity: 1 }] });
-    const creation = createPayOSPaymentForUser("test-owner", { localOrderId: orderId, shopId: 20692, warehouseId: device.warehouseId, deviceId: device.id, items: [{ goodsId: "test-goods", quantity: 1 }] });
+    const creatingOrderId = `${orderPrefix}-ABC125`;
+    await db.collection("pos_orders").doc(creatingOrderId).set({ ...order, localOrderId: creatingOrderId, shopId: 20692, paymentDetails: null, items: [{ goodsId: "test-goods", goodsName: "Test", price: 2000, quantity: 1 }] });
+    const creation = createPayOSPaymentForUser("test-owner", { localOrderId: creatingOrderId, shopId: 20692, warehouseId: device.warehouseId, deviceId: device.id, items: [{ goodsId: "test-goods", quantity: 1 }] }, device.warehouseId);
     await startedCreating;
-    const cancelled = await cancelPayOSPaymentForUser("test-owner", { localOrderId: orderId });
+    const cancelled = await cancelPayOSPaymentForUser("test-owner", { localOrderId: creatingOrderId }, device.warehouseId);
     assert.equal(cancelled.payment.status, "CANCELLED");
     resolveCreate({ status: "PENDING", orderCode: creatingInput.orderCode, amount: 2000, description: creatingInput.description, paymentLinkId: "late-link", checkoutUrl: "https://example.invalid", qrCode: "test-qr", bin: "970422", accountNumber: "test", accountName: "test", currency: "VND" });
     const late = await creation;

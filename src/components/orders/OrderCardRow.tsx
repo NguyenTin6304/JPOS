@@ -250,7 +250,7 @@ export default function OrderCardRow({ order, onSelectOrder, onRetrySync, isHigh
 
                 {/* Actions */}
                 <div className="flex items-center gap-2">
-                    {displayStatus === "SYNC_FAILED" && (
+                    {displayStatus === "SYNC_FAILED" && order.orderKind !== "MEMBER_PACKAGE" && onRetrySync && (
                         <button
                             type="button"
                             onClick={handleRetry}

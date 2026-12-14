@@ -52,7 +52,7 @@ const FONT_WEIGHT_FIELDS: Array<{
         { key: "invoiceQrHint", label: "Chú thích QR hóa đơn", description: "Thông tin hướng dẫn dưới mã QR" },
         { key: "themeMessage", label: "Câu chủ đề", description: "Câu chúc theo dịp lễ đang chọn" },
         { key: "footer", label: "Hậu mãi & cảm ơn", description: "Nội dung ở cuối biên lai" },
-        { key: "decoration", label: "Hoa văn chủ đề", description: "Ngôi sao, hình thoi trang trí" },
+        { key: "decoration", label: "Hoa văn chủ đề", description: "Điều chỉnh độ đậm của họa tiết trang trí" },
     ];
 
 export default function ReceiptSettingsPage() {
@@ -195,7 +195,7 @@ export default function ReceiptSettingsPage() {
                         </SettingsSection>
 
                         <SettingsSection title="Chủ đề trang trí" description="Chủ đề đổi hoa văn, đường viền và câu chúc; nội dung đơn hàng giữ nguyên.">
-                            <div className="grid gap-2 sm:grid-cols-3">
+                            <div className="grid gap-2 sm:grid-cols-2">
                                 {RECEIPT_THEMES.map((theme) => {
                                     const isSelected = settings.theme === theme.id;
                                     return <button key={theme.id} type="button" onClick={() => updateSettings({ theme: theme.id as ReceiptTheme })} className={`rounded-2xl border p-3 text-left transition-all ${isSelected ? "border-[var(--color-accent)] bg-orange-50 shadow-[0_0_0_1px_var(--color-accent)]" : "border-[var(--color-border)] bg-white hover:border-orange-200"}`}><span className="block text-sm font-bold text-[var(--color-text-primary)]">{theme.label}</span><span className="mt-1 block text-[11px] leading-relaxed text-[var(--color-text-muted)]">{theme.description}</span></button>;

@@ -7,7 +7,7 @@ process.env.GCLOUD_PROJECT = projectId;
 const apply = process.argv.includes('--apply');
 const { db } = require('../functions/lib/config/firebase');
 const { POS_COLLECTIONS } = require('../functions/lib/config/collections');
-const { confirmedPayOSAttempt, needsPayOSReconciliation, payOSReconciliationDueAt } = require('../functions/lib/payment/payosReconciliationPolicy');
+const { confirmedPayOSAttempt, needsPayOSReconciliation, payOSReconciliationDeadline, payOSReconciliationDueAt } = require('../functions/lib/payment/payosReconciliationPolicy');
 const { markPayOSPaymentPaid } = require('../functions/lib/payment/payosFunctions');
 
 async function main() {
@@ -31,11 +31,11 @@ async function main() {
           confirmationSource: attempt.confirmationSource, reference: attempt.reference,
           transactionDateTime: attempt.transactionDateTime,
         });
-      } else if (!order.payosReconciliation) {
+      } else if (!order.payosReconciliation && Date.now() < payOSReconciliationDeadline(order)) {
         counts.initialized++;
         if (apply) await db.runTransaction(async (transaction) => {
           const current = (await transaction.get(doc.ref)).data();
-          if (!needsPayOSReconciliation(current) || current.payosReconciliation) return;
+          if (!needsPayOSReconciliation(current) || current.payosReconciliation || Date.now() >= payOSReconciliationDeadline(current)) return;
           const dueAt = payOSReconciliationDueAt(current) ?? new Date().toISOString();
           transaction.update(doc.ref, { payosReconciliation: { dueAt, nextCheckAt: dueAt } });
         });

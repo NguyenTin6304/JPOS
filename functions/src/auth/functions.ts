@@ -339,6 +339,7 @@ export const getPosAuthSession = onCall(
           return await retryPosOrderSyncForUser(
             request.auth.uid,
             request.data?.payload,
+            device.warehouseId,
           );
         }
         if (action === "getOrder") {

@@ -1,6 +1,7 @@
 import type { PosOrder } from "../types/order";
 
 export const PAYOS_RECONCILIATION_DELAY_MS = 5 * 60 * 1000;
+const PAYOS_RECONCILIATION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** A fixed-account fallback can retain failed PayOS attempts. It is not PayOS. */
 export function isPayOSOrder(order: PosOrder): boolean {
@@ -17,11 +18,23 @@ export function needsPayOSReconciliation(order: PosOrder): boolean {
     order.paymentVerificationStatus === "UNVERIFIED";
 }
 
+function payOSCompletionTime(order: PosOrder): number {
+  const paidAt = Date.parse(order.paidAt ?? "");
+  return Number.isFinite(paidAt)
+    ? paidAt
+    : Date.parse(order.paymentDetails?.manualConfirmation?.confirmedAt ?? "");
+}
+
 export function payOSReconciliationDueAt(order: PosOrder): string | null {
-  const completedAt = Date.parse(order.paidAt ?? order.paymentDetails?.manualConfirmation?.confirmedAt ?? "");
+  const completedAt = payOSCompletionTime(order);
   return Number.isFinite(completedAt)
     ? new Date(completedAt + PAYOS_RECONCILIATION_DELAY_MS).toISOString()
     : null;
+}
+
+export function payOSReconciliationDeadline(order: PosOrder): number {
+  const completedAt = payOSCompletionTime(order);
+  return Number.isFinite(completedAt) ? completedAt + PAYOS_RECONCILIATION_WINDOW_MS : 0;
 }
 
 export function confirmedPayOSAttempt(order: PosOrder) {

@@ -17,6 +17,7 @@ const { loadPosProductCatalog } = require("../lib/services/productSyncService");
 const {
   checkoutPosOrderForUser,
   onOrderLocalPaid,
+  retryFailedOrderSyncs,
   retryPosOrderSyncForUser,
   stagePosOrderForPayOS,
 } = require("../lib/order/functions");
@@ -45,19 +46,32 @@ test("store pricing and HK policy persist across checkout, PayOS and retries", a
   const requests = [];
   let hkPaid = false;
   let allowHkPayment = false;
+  let lostCreateReply = false;
+  let firstPaymentSent = false;
   t.mock.method(globalThis, "fetch", async (url, request) => {
     assert.equal(url, "http://127.0.0.1:19999/openapi/action");
     const { action, body } = JSON.parse(request.body);
     requests.push({ action, body: JSON.parse(body) });
     if (action === "order_create") {
+      if (lostCreateReply) throw Error("HK received the request, but its response was lost");
       return Response.json({ success: true, data: { orderNumber: "DEMO-HK", actualPayment: 200 } });
     }
     if (action === "order_pay") {
+      if (JSON.parse(body).OrderNumber === "HK-FIRST-PAY") firstPaymentSent = true;
       hkPaid = allowHkPayment;
       return Response.json({ success: hkPaid, code: hkPaid ? 0 : 1, msg: "Demo" });
     }
     assert.equal(action, "order_pay_query");
-    return Response.json({ success: true, data: { payStatus: hkPaid ? 2 : 0 } });
+    const { OrderNumber: orderNumber } = JSON.parse(body);
+    if (orderNumber === "HK-FIRST-PAY" && !firstPaymentSent) {
+      return Response.json({ success: false, code: 2001, msg: "Thông tin đặt hàng thanh toán không tồn tại", data: null });
+    }
+    if (orderNumber === "HK-PAYING") {
+      return Response.json({ success: true, data: { orderNumber, payStatus: 1 } });
+    }
+    return orderNumber === "UNKNOWN"
+      ? Response.json({ success: false, data: null })
+      : Response.json({ success: true, data: { orderNumber, payStatus: hkPaid ? 2 : 0 } });
   });
 
   const store = ref(`pos_vietnam_product_settings/${warehouseId}`);
@@ -111,7 +125,7 @@ test("store pricing and HK policy persist across checkout, PayOS and retries", a
   assert.equal(cashOrder.totalAmount, 500);
   assert.equal(cashOrder.items[0].vatRateName, "KCT");
   assert.equal(cashOrder.items[0].ticketCodes.length, 1);
-  assert.equal((await retryPosOrderSyncForUser(userId, cash)).queued, false);
+  assert.equal((await retryPosOrderSyncForUser(userId, cash, warehouseId)).queued, false);
   assert.deepEqual(requests, []);
 
   const qr = input([line(localGoodsId)]);
@@ -143,7 +157,7 @@ test("store pricing and HK policy persist across checkout, PayOS and retries", a
   assert.equal((await hkRef.get()).get("remoteActualPayment"), 200);
   await hkConfig.update({ send_sale_to_hk: false, selling_price_vnd: 900, version: 2 });
   allowHkPayment = true;
-  assert.equal((await retryPosOrderSyncForUser(userId, hk)).queued, true);
+  assert.equal((await retryPosOrderSyncForUser(userId, hk, warehouseId)).queued, true);
   await trigger((await hkRef.get()).data(), "SYNC_FAILED");
   const hkOrder = (await hkRef.get()).data();
   assert.equal(hkOrder.status, "SYNC_SUCCESS");
@@ -151,6 +165,79 @@ test("store pricing and HK policy persist across checkout, PayOS and retries", a
   assert.equal(hkOrder.items[0].taxAmount, 37);
   assert.equal(requests.filter(({ action }) => action === "order_create").length, 1);
   assert.deepEqual(requests.filter(({ action }) => action === "order_pay").map(({ body }) => body.PayAmount), [200, 200]);
+
+  const staleAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  const { hkCreateAttempted, remotePaymentAttemptedAt, ...legacyOrder } = hkOrder;
+  assert.equal(hkCreateAttempted, true);
+  assert.ok(remotePaymentAttemptedAt);
+  async function syncFixture(overrides) {
+    const data = input([line(hkGoodsId)]);
+    const document = orderRef(data);
+    await document.set({
+      ...legacyOrder,
+      localOrderId: data.localOrderId,
+      hkOrderNumber: null,
+      sync: { retryCount: 0, lastError: null, syncedAt: null },
+      status: "SYNCING",
+      syncStatus: "SYNCING",
+      syncOperationId: randomUUID(),
+      updatedAt: staleAt,
+      ...overrides,
+    });
+    return document;
+  }
+
+  const known = await syncFixture({ hkOrderNumber: "HK-ALREADY-PAID" });
+  const knownUnpaid = await syncFixture({ hkOrderNumber: "HK-FIRST-PAY", hkCreateAttempted: true });
+  const paymentInProgress = await syncFixture({ hkOrderNumber: "HK-PAYING" });
+  const unknown = await syncFixture({});
+  const unstarted = await syncFixture({ hkCreateAttempted: false });
+  const active = await syncFixture({ updatedAt: new Date().toISOString() });
+  const refunding = await syncFixture({ paymentStatus: "REFUNDING" });
+  const schedule = () => retryFailedOrderSyncs.run({ scheduleTime: new Date().toISOString() });
+  await Promise.all([schedule(), schedule()]);
+  assert.equal((await active.get()).get("status"), "SYNCING");
+  assert.equal((await refunding.get()).get("status"), "SYNCING");
+  assert.equal((await known.get()).get("status"), "LOCAL_PAID");
+  assert.equal((await unstarted.get()).get("status"), "LOCAL_PAID");
+  assert.equal((await unknown.get()).get("sync.requiresHkReconciliation"), true);
+  assert.equal((await unknown.get()).get("paymentStatus"), "PAID");
+
+  requests.length = 0;
+  await trigger((await known.get()).data(), "SYNCING");
+  assert.equal((await known.get()).get("status"), "SYNC_SUCCESS");
+  assert.deepEqual(requests.map(({ action }) => action), ["order_pay_query"]);
+
+  requests.length = 0;
+  await trigger((await paymentInProgress.get()).data(), "SYNCING");
+  assert.equal((await paymentInProgress.get()).get("status"), "SYNC_FAILED");
+  assert.deepEqual(requests.map(({ action }) => action), ["order_pay_query"]);
+
+  requests.length = 0;
+  await trigger((await knownUnpaid.get()).data(), "SYNCING");
+  assert.equal((await knownUnpaid.get()).get("status"), "SYNC_SUCCESS");
+  assert.deepEqual(requests.map(({ action }) => action), ["order_pay_query", "order_pay", "order_pay_query"]);
+
+  requests.length = 0;
+  lostCreateReply = true;
+  const queued = (await unstarted.get()).data();
+  await Promise.all([trigger(queued, "SYNCING"), trigger(queued, "SYNCING")]);
+  lostCreateReply = false;
+  await schedule();
+  assert.equal((await unstarted.get()).get("sync.requiresHkReconciliation"), true);
+  assert.equal((await retryPosOrderSyncForUser(userId, { localOrderId: unstarted.id }, warehouseId)).queued, false);
+  assert.deepEqual(requests.map(({ action }) => action), ["order_create"]);
+  assert.equal((await unstarted.get()).get("status"), "SYNC_FAILED");
+
+  const reconcile = (hkOrderNumber) => retryPosOrderSyncForUser(userId, { localOrderId: unknown.id, hkOrderNumber }, warehouseId);
+  await assert.rejects(reconcile("UNKNOWN"), { code: "failed-precondition" });
+  await assert.rejects(reconcile("DEMO-HK"), { code: "already-exists" });
+  assert.equal((await reconcile("HK-RECOVERED")).queued, true);
+  requests.length = 0;
+  await trigger((await unknown.get()).data(), "SYNC_FAILED");
+  assert.equal((await unknown.get()).get("status"), "SYNC_SUCCESS");
+  assert.equal((await unknown.get()).get("hkOrderNumber"), "HK-RECOVERED");
+  assert.deepEqual(requests.map(({ action }) => action), ["order_pay_query"]);
 
   await store.update({ enabled: false });
   const paused = input([line(hkGoodsId, 200)]);

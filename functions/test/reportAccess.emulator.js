@@ -97,8 +97,41 @@ test("report permissions enforce ownership/date/store at the real backend entry 
       keys = ["pos.orders.read"];
       assert.deepEqual(new Set((await handlePayOSReconciliation("me", { warehouseId: store }, "reconcile-list", {})).orders.map((order) => order.localOrderId)), new Set([mine, other]));
     });
+    await t.test("closeout applies the paid and refunded limits within the selected store", async () => {
+      keys = ["pos.shift.close"];
+      const timestamp = new Date(Date.parse(today.startAt) + 3600000).toISOString();
+      const refundRef = db.collection("pos_orders").doc(`closeout-refund-${Date.now()}`);
+      refs.push(refundRef);
+      await refundRef.set({
+        localOrderId: refundRef.id, warehouseId: store, refundedAt: timestamp,
+        paymentStatus: "REFUNDED", refundedAmount: 300, paymentMethod: "CASH",
+      });
+      for (let offset = 0; offset < 5001; offset += 400) {
+        const batch = db.batch();
+        for (let index = offset; index < Math.min(offset + 400, 5001); index++) {
+          const ref = db.collection("pos_orders").doc(`${refundRef.id}-other-${index}`);
+          refs.push(ref);
+          batch.set(ref, { warehouseId: "other-store", paidAt: timestamp, refundedAt: timestamp });
+        }
+        await batch.commit();
+      }
+      const closeout = await listCloseoutOrdersForUser("me", input(today, "ALL_USERS"));
+      assert.deepEqual(new Set(closeout.orders.map((order) => order.localOrderId)), new Set([mine, other]));
+      assert.deepEqual(closeout.refunds, [{ amount: 300, paymentMethodId: "CASH", paymentMethodName: undefined }]);
+      auth.getPosAuthSession = async () => ({
+        warehouses: [{ id: "other-store" }],
+        permissions: { "other-store": { "pos.shift.close": true } },
+      });
+      await assert.rejects(listCloseoutOrdersForUser("me", { ...input(today, "ALL_USERS"), warehouseId: "other-store" }), {
+        code: "resource-exhausted",
+      });
+    });
   } finally {
     auth.getPosAuthSession = originalAuth;
-    await Promise.all(refs.map((ref) => ref.delete()));
+    for (let offset = 0; offset < refs.length; offset += 400) {
+      const batch = db.batch();
+      for (const ref of refs.slice(offset, offset + 400)) batch.delete(ref);
+      await batch.commit();
+    }
   }
 });

@@ -77,6 +77,37 @@ test("completed PayOS orders reconcile safely", async (t) => {
       assert.equal(result.paidAt, o.value.paidAt);
       assert.deepEqual(calls, [o.attempt.orderCode, old.orderCode]);
     });
+    await t.test("expired orders leave the scheduler without a PayOS GET and accept a late webhook", async () => {
+      const paidAt = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+      const expired = await fixture({ paidAt, payosReconciliation: { dueAt: paidAt, nextCheckAt: paidAt } });
+      const calls = [];
+      provider.getPayOS = () => ({ paymentRequests: { get: async (orderCode) => {
+        calls.push(orderCode);
+        return { status: "PENDING" };
+      } } });
+      await reconcilePendingPayOSPayments.run({});
+      const pending = (await expired.ref.get()).data();
+      assert.equal(pending.paymentVerificationStatus, "UNVERIFIED");
+      assert.equal(pending.payosReconciliation.nextCheckAt, null);
+      assert.equal((await reconcileCompletedPayOSOrder(expired.ref)).paymentVerificationStatus, "UNVERIFIED");
+      assert.ok(!calls.includes(expired.attempt.orderCode));
+      await markPayOSPaymentPaid(expired.ref, expired.attempt.orderCode, payment(expired.attempt));
+      assert.equal((await expired.ref.get()).data().paymentVerificationStatus, "VERIFIED");
+    });
+    await t.test("a retry beyond the deadline is not scheduled", async () => {
+      const paidAt = new Date(Date.now() - (24 * 60 - 1) * 60_000).toISOString();
+      const dueAt = new Date(Date.parse(paidAt) + 5 * 60_000).toISOString();
+      const o = await fixture({ paidAt, payosReconciliation: { dueAt, nextCheckAt: dueAt } });
+      let calls = 0;
+      provider.getPayOS = () => ({ paymentRequests: { get: async () => {
+        calls++;
+        return { status: "PENDING" };
+      } } });
+      const result = await reconcileCompletedPayOSOrder(o.ref);
+      assert.equal(calls, 1);
+      assert.equal(result.paymentVerificationStatus, "UNVERIFIED");
+      assert.equal(result.payosReconciliation.nextCheckAt, null);
+    });
     await t.test("legacy PAID evidence repairs UNVERIFIED without an external call", async () => {
       const o = await fixture();
       await o.ref.update({ "paymentDetails.attempts": [{ ...o.attempt, status: "PAID", paidAmount: 2000, confirmationSource: "WEBHOOK" }] });

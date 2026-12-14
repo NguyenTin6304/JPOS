@@ -564,6 +564,13 @@ export async function queryPaymentStatus(params: {
   });
 }
 
+export function hkPaymentRecordIsMissing(response: HKApiResponse): boolean {
+  // HK uses 2001 for several unrelated errors. Match the specific business response.
+  const message = response.msg?.normalize("NFC").trim().toLocaleLowerCase("vi");
+  return !response.success && response.code === 2001 && response.data == null &&
+    message === "thông tin đặt hàng thanh toán không tồn tại";
+}
+
 // =============================================================================
 // Members
 // =============================================================================
