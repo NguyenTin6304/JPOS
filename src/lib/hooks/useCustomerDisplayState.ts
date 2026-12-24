@@ -1,7 +1,9 @@
 "use client";
 
+import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import {
+  watchNativeDisplay,
   announceCustomerDisplayReady,
   listenCustomerDisplayState,
 } from "@/lib/services/customerDisplayBridge";
@@ -17,6 +19,12 @@ export function useCustomerDisplayState(): CustomerDisplayState {
   );
 
   useEffect(() => {
+    if (isTauri()) {
+      return watchNativeDisplay((snapshot) => {
+        setState(snapshot ?? createIdleCustomerDisplayState("DISCONNECTED"));
+      });
+    }
+
     let isDisposed = false;
     let requesting = false;
     let stopListening: (() => void) | null = null;

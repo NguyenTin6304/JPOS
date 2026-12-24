@@ -81,11 +81,8 @@ jobs:
           releaseBody: |
             Bản cập nhật JPOS v__VERSION__.
 
-            - Máy POS chỉ thao tác PayOS trên đơn thuộc cửa hàng của máy và theo quyền của nhân viên.
-            - Tự khôi phục đồng bộ HK quá hạn khi xác định được trạng thái. Đơn cần đối soát có thể liên kết với mã HK đã xác minh trong chi tiết đơn.
-            - Báo cáo chốt ca tính giới hạn đơn thanh toán và hoàn tiền theo từng cửa hàng.
-            - Màn hình khách tự kết nối lại với quầy thu ngân và bỏ mã QR cũ khi đơn bị hủy.
-            - Dừng kiểm tra nền PayOS sau 24 giờ với đơn được xác nhận thủ công. Webhook hợp lệ vẫn có thể xác minh đơn.
+            - Màn hình khách tự đồng bộ lại giỏ hàng, thanh toán và thông tin thành viên khi bỏ lỡ cập nhật từ máy thu ngân.
+            - Tự ẩn mã QR khi không nhận được dữ liệu mới từ máy thu ngân trong 5 giây và ngăn mã cũ hiện lại sau khi hủy giao dịch.
 
             Ứng dụng JPOS sẽ tự kiểm tra, xác thực chữ ký và cài đặt bản phát hành này.
           generateReleaseNotes: false

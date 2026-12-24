@@ -18,6 +18,7 @@ export function resolveSettingsAccessGroup(pathname: string): SettingsAccessGrou
     || pathname.startsWith("/settings/lucky-draw")
     || pathname.startsWith("/settings/payment")
     || pathname.startsWith("/settings/products")
+    || pathname.startsWith("/settings/arcade-setup-card")
   ) {
     return "general";
   }

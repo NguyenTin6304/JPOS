@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreditCard, Gift, Megaphone, PackageSearch, Printer, ReceiptText, Settings2, TicketCheck, type LucideIcon } from "lucide-react";
+import { CreditCard, Gift, Megaphone, PackageSearch, Printer, ReceiptText, ScanLine, Settings2, TicketCheck, type LucideIcon } from "lucide-react";
 import { useSettingsAccess, type SettingsAccessGroup } from "@/features/settings/hooks/useSettingsAccess";
 import { useUpdater } from "@/features/updater/components/UpdateProvider";
 
@@ -57,6 +57,12 @@ const SETTINGS_TABS: readonly SettingsTab[] = [
     label: "Quảng cáo",
     icon: Megaphone,
     accessGroup: "advertising",
+  },
+  {
+    href: "/settings/arcade-setup-card",
+    label: "Thẻ JArcade",
+    icon: ScanLine,
+    accessGroup: "general",
   },
   {
     href: "/settings/system",

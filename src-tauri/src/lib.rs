@@ -3,8 +3,10 @@
 // =============================================================================
 
 use serde::Serialize;
+mod arcade_setup_card;
 mod card_reader;
 mod cash_drawer;
+mod customer_display;
 mod printer;
 #[cfg(windows)]
 mod repair;
@@ -169,7 +171,7 @@ fn ensure_customer_display(app: &AppHandle) -> Result<CustomerDisplayOpenStatus,
     .focused(false)
     .always_on_top(false)
     .skip_taskbar(true)
-    .visible(false)
+    .visible(true)
     .build()
     .map_err(|error| error.to_string())?;
 
@@ -427,6 +429,7 @@ async fn print_receipt_silent(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(customer_display::DisplayStore::default())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .on_window_event(|window, event| {
@@ -470,9 +473,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_customer_display,
+            customer_display::publish_customer_display,
+            customer_display::read_customer_display,
             printer::list_printers,
             cash_drawer::open_cash_drawer,
             print_receipt_silent,
+            arcade_setup_card::read_arcade_setup_card,
+            arcade_setup_card::write_arcade_setup_card,
             card_reader::read_member_card,
             card_reader::cancel_member_card_read,
             #[cfg(windows)]

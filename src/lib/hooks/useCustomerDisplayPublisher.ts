@@ -1,20 +1,13 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import {
-  listenCustomerDisplayReady,
-  publishCustomerDisplayState,
-} from "@/lib/services/customerDisplayBridge";
+import { useDisplayPublisher } from "./useDisplayPublisher";
 import { selectVoucherDiscount, useCartStore } from "@/lib/stores/useCartStore";
-import type {
-  CustomerDisplayOrderSnapshot,
-  CustomerDisplayState,
-} from "@/lib/types/customerDisplay";
+import type { CustomerDisplayOrderSnapshot } from "@/lib/types/customerDisplay";
 import type { PayOSCheckoutController } from "@/lib/types/payment";
 import {
   createCustomerDisplayOrderSnapshot,
   createCustomerDisplayState,
-  createIdleCustomerDisplayState,
 } from "@/lib/utils/customerDisplayState";
 
 export function useCustomerDisplayPublisher(
@@ -26,9 +19,7 @@ export function useCustomerDisplayPublisher(
   const orderStatus = useCartStore((state) => state.currentOrderStatus);
   const discountAmount = useCartStore(selectVoucherDiscount);
   const lastOrderRef = useRef<CustomerDisplayOrderSnapshot | null>(null);
-  const latestStateRef = useRef<CustomerDisplayState>(
-    createIdleCustomerDisplayState("CONNECTED"),
-  );
+  const publish = useDisplayPublisher();
   const session = payOSPayment.session;
   const fixedTransfer = payOSPayment.fixedTransfer;
   const nextAction = payOSPayment.nextAction;
@@ -62,11 +53,11 @@ export function useCustomerDisplayPublisher(
       member,
       discountAmount,
     });
-    latestStateRef.current = displayState;
-    void publishCustomerDisplayState(displayState).catch((error: unknown) => {
+    void publish(displayState).catch((error: unknown) => {
       console.error("[Màn hình khách] Không thể gửi trạng thái:", error);
     });
   }, [
+    publish,
     hasPaymentError,
     fixedTransfer,
     discountAmount,
@@ -80,29 +71,4 @@ export function useCustomerDisplayPublisher(
     remainingSeconds,
     session,
   ]);
-
-  useEffect(() => {
-    let isDisposed = false;
-    let stopListening: (() => void) | null = null;
-
-    void listenCustomerDisplayReady(() => {
-      void publishCustomerDisplayState(latestStateRef.current).catch(
-        (error: unknown) => {
-          console.error("[Màn hình khách] Không thể gửi snapshot ban đầu:", error);
-        },
-      );
-    })
-      .then((stop) => {
-        if (isDisposed) stop();
-        else stopListening = stop;
-      })
-      .catch((error: unknown) => {
-        console.error("[Màn hình khách] Không thể lắng nghe tín hiệu sẵn sàng:", error);
-      });
-
-    return () => {
-      isDisposed = true;
-      stopListening?.();
-    };
-  }, []);
 }

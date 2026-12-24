@@ -2355,8 +2355,9 @@ dependencies = [
 
 [[package]]
 name = "pos-system"
-version = "2.0.15"
+version = "2.0.17"
 dependencies = [
+ "reqwest",
  "serde",
  "serde_json",
  "tauri",

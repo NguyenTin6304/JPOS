@@ -1,10 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
-import {
-  listenCustomerDisplayReady,
-  publishCustomerDisplayState,
-} from "@/lib/services/customerDisplayBridge";
+import { useEffect, useMemo } from "react";
+import { useDisplayPublisher } from "./useDisplayPublisher";
 import { useCartStore } from "@/lib/stores/useCartStore";
 import type {
   CustomerDisplayMemberSnapshot,
@@ -114,30 +111,13 @@ export function useMemberCustomerDisplayPublisher({
       payment: { status: "NOT_STARTED", qr: null },
     };
   }, [defaultState, draft, enabled, member, mutationStatus, order, showLookupBalances, editDraft, editSaved]);
-  const latestStateRef = useRef(displayState);
+  const publish = useDisplayPublisher(enabled || !suppressWhenDisabled);
 
   useEffect(() => {
     if (!enabled && suppressWhenDisabled) return;
-    latestStateRef.current = displayState;
-    void publishCustomerDisplayState(displayState).catch((error: unknown) => {
+    void publish(displayState).catch((error: unknown) => {
       console.error("[Thành viên] Không thể gửi dữ liệu sang màn hình khách:", error);
       showError("Không thể cập nhật màn hình khách", "Vui lòng kiểm tra kết nối màn hình phụ.");
     });
-  }, [displayState, enabled, suppressWhenDisabled]);
-
-  useEffect(() => {
-    if (!enabled && suppressWhenDisabled) return;
-    let disposed = false;
-    let stopListening: (() => void) | null = null;
-    void listenCustomerDisplayReady(() => {
-      void publishCustomerDisplayState(latestStateRef.current);
-    }).then((stop) => {
-      if (disposed) stop();
-      else stopListening = stop;
-    });
-    return () => {
-      disposed = true;
-      stopListening?.();
-    };
-  }, [enabled, suppressWhenDisabled]);
+  }, [publish, displayState, enabled, suppressWhenDisabled]);
 }
