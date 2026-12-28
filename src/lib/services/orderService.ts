@@ -4,8 +4,6 @@
 // Màn hình khách đồng bộ local-first giữa hai cửa sổ và không truy vấn tại đây.
 // =============================================================================
 
-import { httpsCallable } from "firebase/functions";
-import { functions } from "@/lib/firebase/client";
 import { withDeviceAuth } from "@/lib/services/deviceEnrollmentService";
 import type {
   PosOrder,
@@ -16,7 +14,11 @@ import type {
   PaymentMethod,
 } from "@/lib/types/order";
 import type { PosVoucherCodeFormat, PosVoucherResolution } from "@/lib/types/voucher";
-import { posCallable } from "@/lib/firebase/posCallable";
+import { posCallable, posCallableForKey } from "@/lib/firebase/posCallable";
+
+// JJL step C phase 5.2: routing key of linking an HK order number (retryOrderSync
+// with hkOrderNumber). The backend gives it only when it can ask HK.
+const LINK_HK_ORDER_KEY = "getPosAuthSession:retryOrderSync:hkOrderNumber";
 
 /**
  * Generate a unique local order ID using timestamp and a random suffix.
@@ -242,11 +244,12 @@ export async function retryOrderSync(
     payload: { localOrderId: string; hkOrderNumber?: string };
   };
   type Result = { localOrderId: string; status: OrderStatus; queued: boolean };
-  // JJL step C: linking an HK order number asks HK for that order first, and the
-  // JJL backend does not call HK. So that case always goes to Cloud Functions,
-  // whatever the routing says.
+  // JJL step C: linking an HK order number asks HK for that order first. It goes
+  // to the JJL backend only when this device is routed for that case (its own
+  // key, phase 5.2, given when the backend can ask HK); otherwise to Cloud
+  // Functions, whatever the routing of retryOrderSync says.
   const callable = hkOrderNumber
-    ? httpsCallable<Request, Result>(functions, "getPosAuthSession")
+    ? posCallableForKey<Request, Result>("getPosAuthSession", LINK_HK_ORDER_KEY)
     : posCallable<Request, Result>("getPosAuthSession");
   const result = await callable(await withDeviceAuth({
     action: "retryOrderSync" as const,

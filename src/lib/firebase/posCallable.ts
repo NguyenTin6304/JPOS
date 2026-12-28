@@ -23,6 +23,9 @@
 // - isPosRouted(key) gives other routes the same answer, e.g. the payment status
 //   stream "posEvents:payment-status" (paymentStatusService.ts, JJL step C
 //   phase 3).
+// - posCallableForKey(name, key) routes by an explicit key, for a call that
+//   needs more on the backend than its action does, e.g. linking an HK order
+//   number (orderService.ts, JJL step C phase 5.2).
 // =============================================================================
 
 import {
@@ -123,8 +126,9 @@ export async function isPosRouted(key: string): Promise<boolean> {
     return (await routedKeys()).has(key);
 }
 
-export function posCallable<RequestData = unknown, ResponseData = unknown>(
+function routedCallable<RequestData, ResponseData>(
     name: string,
+    keyOf: (data: RequestData | null | undefined) => string,
     options?: HttpsCallableOptions,
 ): HttpsCallable<RequestData, ResponseData> {
     const firebaseCall = httpsCallable<RequestData, ResponseData>(functions, name, options);
@@ -137,11 +141,30 @@ export function posCallable<RequestData = unknown, ResponseData = unknown>(
     );
     const call = (async (data?: RequestData | null) => {
         const keys = await routedKeys();
-        return (keys.has(posRoutingKey(name, data)) ? backendCall : firebaseCall)(data);
+        return (keys.has(keyOf(data)) ? backendCall : firebaseCall)(data);
     }) as HttpsCallable<RequestData, ResponseData>;
     // Streaming callables are not routed.
     call.stream = firebaseCall.stream;
     return call;
+}
+
+export function posCallable<RequestData = unknown, ResponseData = unknown>(
+    name: string,
+    options?: HttpsCallableOptions,
+): HttpsCallable<RequestData, ResponseData> {
+    return routedCallable<RequestData, ResponseData>(name, (data) => posRoutingKey(name, data), options);
+}
+
+/**
+ * Like posCallable, but the call goes to the backend only when the device is
+ * routed for `key`, whatever the routing of "<function>:<action>" says.
+ */
+export function posCallableForKey<RequestData = unknown, ResponseData = unknown>(
+    name: string,
+    key: string,
+    options?: HttpsCallableOptions,
+): HttpsCallable<RequestData, ResponseData> {
+    return routedCallable<RequestData, ResponseData>(name, () => key, options);
 }
 
 // Fetch routing as soon as the app loads, so the first login already knows where to go.

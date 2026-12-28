@@ -197,3 +197,30 @@ test("isPosRouted answers from the same routing; builds without the backend neve
   assert.equal(await plain.isPosRouted("posEvents:payment-status"), false);
   assert.equal(plain.routingRequests.length, 0);
 });
+
+test("posCallableForKey routes by its own key, whatever the routing of the action says", async () => {
+  const key = "getPosAuthSession:retryOrderSync:hkOrderNumber";
+  const link = { action: "retryOrderSync", payload: { localOrderId: "ORD-1", hkOrderNumber: "HK-1" } };
+  const retry = { action: "retryOrderSync", payload: { localOrderId: "ORD-1" } };
+
+  const actionOnly = load({ routing: { keys: ["getPosAuthSession:retryOrderSync"], refreshSeconds: 300 } });
+  const linkCall = actionOnly.posCallableForKey("getPosAuthSession", key);
+  assert.equal(linkCall.stream, "stream:getPosAuthSession");
+  await linkCall(link);
+  await actionOnly.posCallable("getPosAuthSession")(retry);
+  assert.deepEqual(actionOnly.calls.map((item) => item.target), ["firebase", "backend"]);
+
+  const keyOnly = load({ routing: { keys: [key], refreshSeconds: 300 } });
+  await keyOnly.posCallableForKey("getPosAuthSession", key)(link);
+  await keyOnly.posCallable("getPosAuthSession")(retry);
+  assert.deepEqual(keyOnly.calls.map((item) => [item.target, item.url ?? item.name]), [
+    ["backend", `${BACKEND}/pos/callable/getPosAuthSession`],
+    ["firebase", "getPosAuthSession"],
+  ]);
+  assert.equal(keyOnly.routingRequests.length, 1);
+
+  const plain = load({ backendUrl: null, routing: { keys: [key], refreshSeconds: 300 } });
+  await plain.posCallableForKey("getPosAuthSession", key)(link);
+  assert.deepEqual(plain.calls.map((item) => item.target), ["firebase"]);
+  assert.equal(plain.routingRequests.length, 0);
+});

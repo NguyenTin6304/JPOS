@@ -19,7 +19,12 @@ function load() {
   new Function("require", "exports", SOURCE)((name) => {
     if (name === "firebase/functions") return { httpsCallable: callable("cloud-functions") };
     if (name.endsWith("firebase/client")) return { functions: {} };
-    if (name.endsWith("firebase/posCallable")) return { posCallable: callable("routing") };
+    if (name.endsWith("firebase/posCallable")) {
+      return {
+        posCallable: callable("routing"),
+        posCallableForKey: (name, key) => callable(`routing by ${key}`)(name),
+      };
+    }
     if (name.endsWith("deviceEnrollmentService")) {
       return { withDeviceAuth: async (data) => ({ ...data, device_auth: { device_id: "device-1" } }) };
     }
@@ -44,12 +49,12 @@ test("a plain retry follows the routing", async () => {
   }]);
 });
 
-test("linking an HK order number always goes to Cloud Functions, which can ask HK for that order", async () => {
+test("linking an HK order number follows its own routing key, given only when the backend can ask HK", async () => {
   const { retryOrderSync, calls } = load();
   await retryOrderSync("ORD-1", "HK-20261214-0001");
 
   assert.deepEqual(calls, [{
-    via: "cloud-functions",
+    via: "routing by getPosAuthSession:retryOrderSync:hkOrderNumber",
     name: "getPosAuthSession",
     data: {
       action: "retryOrderSync",
