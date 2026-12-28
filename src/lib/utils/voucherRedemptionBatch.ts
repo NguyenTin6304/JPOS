@@ -22,15 +22,23 @@ export function isDuplicateVoucherScan(
   return handledAt !== undefined && now - handledAt < VOUCHER_DUPLICATE_WINDOW_MS;
 }
 
+type VoucherOrderItem = { goodsId: string; quantity: number; quotedPrice: number };
+
 export function aggregateVoucherProducts(
   vouchers: readonly PosVoucherResolution[],
-): Array<{ goodsId: string; quantity: number }> {
-  const quantities = new Map<string, number>();
-  for (const voucher of vouchers) {
-    quantities.set(
-      voucher.product.goodsId,
-      (quantities.get(voucher.product.goodsId) ?? 0) + voucher.product.quantity,
-    );
+): VoucherOrderItem[] {
+  const items = new Map<string, VoucherOrderItem>();
+  for (const { product } of vouchers) {
+    const { goodsId, quantity, price } = product;
+    const existing = items.get(goodsId);
+    if (existing && existing.quotedPrice !== price) {
+      throw new Error(`Giá ${product.goodsName} đã thay đổi. Vui lòng quét lại các voucher trong lô.`);
+    }
+    items.set(goodsId, {
+      goodsId,
+      quantity: (existing?.quantity ?? 0) + quantity,
+      quotedPrice: price,
+    });
   }
-  return Array.from(quantities, ([goodsId, quantity]) => ({ goodsId, quantity }));
+  return Array.from(items.values());
 }

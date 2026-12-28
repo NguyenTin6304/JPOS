@@ -20,27 +20,34 @@ test("uses only the voucher code before the AEON Mall payload separator", () => 
   );
 });
 
-const voucher = (code, goodsId, quantity) => ({
+const voucher = (code, goodsId, quantity, price = 0) => ({
   code,
   campaignId: "campaign-1",
   campaignName: "Chiến dịch",
   rewardType: "FREE_TICKET",
   rewardValue: 100,
-  product: { goodsId, goodsName: goodsId, price: 0, quantity },
+  product: { goodsId, goodsName: goodsId, price, quantity },
 });
 
 test("aggregates products into one order while preserving total ticket quantity", () => {
   assert.deepEqual(
     aggregateVoucherProducts([
-      voucher("A", "ticket-a", 1),
-      voucher("B", "ticket-a", 2),
+      voucher("A", "ticket-a", 1, 120000),
+      voucher("B", "ticket-a", 2, 120000),
       voucher("C", "gift-b", 1),
     ]),
     [
-      { goodsId: "ticket-a", quantity: 3 },
-      { goodsId: "gift-b", quantity: 1 },
+      { goodsId: "ticket-a", quantity: 3, quotedPrice: 120000 },
+      { goodsId: "gift-b", quantity: 1, quotedPrice: 0 },
     ],
   );
+});
+
+test("rejects different unit prices for the same product within a batch", () => {
+  assert.throws(() => aggregateVoucherProducts([
+    voucher("A", "ticket-a", 1, 120000),
+    voucher("B", "ticket-a", 1, 150000),
+  ]), /quét lại/);
 });
 
 test("rejects a scan while its code is active", () => {

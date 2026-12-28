@@ -81,8 +81,8 @@ jobs:
           releaseBody: |
             Bản cập nhật JPOS v__VERSION__.
 
-            - Màn hình khách tự đồng bộ lại giỏ hàng, thanh toán và thông tin thành viên khi bỏ lỡ cập nhật từ máy thu ngân.
-            - Tự ẩn mã QR khi không nhận được dữ liệu mới từ máy thu ngân trong 5 giây và ngăn mã cũ hiện lại sau khi hủy giao dịch.
+            - Sửa lỗi báo giá tại quầy vừa thay đổi khi đổi voucher cho sản phẩm dùng giá Việt Nam.
+            - Nếu đơn giá của cùng một sản phẩm thay đổi giữa các lần quét, JPOS sẽ yêu cầu quét lại các voucher trong lô.
 
             Ứng dụng JPOS sẽ tự kiểm tra, xác thực chữ ký và cài đặt bản phát hành này.
           generateReleaseNotes: false
